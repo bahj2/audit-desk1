@@ -1,12 +1,11 @@
 # VoxiDub - PRD
 
 ## Problem Statement
-Build a video/audio dubbing platform with AI transcription, translation, TTS voices, subtitle editing, AI vocal removal, standalone video/audio tools, desktop .exe app, and Google Cloud deployment.
+Build a video/audio dubbing platform with AI transcription, translation, TTS voices, subtitle editing, AI vocal removal, standalone video/audio tools, and desktop .exe app.
 
 ## Architecture
 - Frontend: React | Backend: FastAPI | Database: MongoDB | Storage: Local
 - Auth: Email/Password + Google OAuth
-- Production: Google Cloud VM + voxidub.com (Cloudflare)
 - Desktop: Electron + Python backend
 
 ## Completed Features
@@ -25,9 +24,6 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] No "free" text anywhere (paid product)
 - [x] 10-minute video upload limit + 500MB size limit
 - [x] Auto-delete projects after 6 hours
-- [x] Google Cloud deployment (voxidub.com)
-- [x] SSL/HTTPS via Let's Encrypt
-- [x] Nginx reverse proxy configured
 - [x] License key system API (generate/check/activate)
 - [x] Desktop app structure (Electron + build scripts)
 
@@ -44,7 +40,6 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 ## Upcoming Tasks
 - [ ] Stripe payment (Free/Basic/Pro plans) (P0)
 - [ ] Usage limits per plan (P0)
-- [ ] Cloudflare protection setup (P0)
 - [ ] Queue system for multiple users (P1)
 
 ## Future Tasks
@@ -55,10 +50,3 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [ ] Export different video quality (P2)
 - [ ] Team workspace (P3)
 - [ ] Refactor server.py into routes/services (P1)
-
-## Google Cloud Deployment
-- Server: e2-highcpu-4 (4 vCPU, 4GB RAM)
-- Domain: voxidub.com (Spaceship + Cloudflare)
-- IP: 34.177.89.44
-- Swap: 4GB (recommended)
-- TMPDIR: /home/voxidub/tmp
