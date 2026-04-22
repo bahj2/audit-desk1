@@ -450,6 +450,167 @@ const Editor = () => {
     await splitSegment(idx, ph);
   };
 
+  // Split a segment's TEXT at a given character position in `translated`.
+  // Duration is split proportionally to character count of each part.
+  // Voice/speaker/gender/tts settings are inherited by BOTH new segments.
+  // custom_audio is kept on the FIRST half only (user can re-upload/regenerate the 2nd).
+  const splitSegmentAtTextPos = async (idx, charPos) => {
+    if (idx < 0 || idx >= segments.length) return;
+    const seg = segments[idx];
+    const full = String(seg.translated || "");
+    const pos = Math.max(1, Math.min(full.length - 1, charPos));
+    const leftText = full.slice(0, pos).trim();
+    const rightText = full.slice(pos).trim();
+    if (!leftText || !rightText) {
+      toast.error("Pick a position that leaves text on both sides");
+      return;
+    }
+    const start = seg.start || 0;
+    const end = seg.end || 0;
+    const dur = Math.max(0.1, end - start);
+    // proportional by character length
+    const ratio = leftText.length / (leftText.length + rightText.length);
+    const splitT = start + dur * ratio;
+
+    // Try to also preserve original text proportionally if present
+    const origFull = String(seg.original || "");
+    const oSplit = origFull
+      ? Math.max(1, Math.min(origFull.length - 1, Math.round(origFull.length * ratio)))
+      : 0;
+    const leftOrig = origFull ? origFull.slice(0, oSplit).trim() : "";
+    const rightOrig = origFull ? origFull.slice(oSplit).trim() : "";
+
+    const common = {
+      speaker: seg.speaker,
+      gender: seg.gender,
+      speed: seg.speed,
+    };
+    const left = {
+      ...seg,
+      ...common,
+      start,
+      end: Number(splitT.toFixed(2)),
+      original: leftOrig,
+      translated: leftText,
+      // keep custom audio on left, drop audio_path since it's stale now
+      custom_audio: seg.custom_audio || null,
+      audio_path: null,
+    };
+    const right = {
+      ...seg,
+      ...common,
+      start: Number(splitT.toFixed(2)),
+      end,
+      original: rightOrig,
+      translated: rightText,
+      custom_audio: null,
+      audio_path: null,
+    };
+
+    const newSegments = [
+      ...segments.slice(0, idx),
+      left,
+      right,
+      ...segments.slice(idx + 1),
+    ];
+    setSegments(newSegments);
+    try {
+      await axios.patch(
+        `${API}/projects/${projectId}`,
+        { segments: newSegments },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      toast.success("Text split into 2 segments — regenerate each for new audio");
+      // select the right half so user sees the follow-up
+      setSelectedSegmentIdx(idx + 1);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Split failed");
+    }
+  };
+
+  // Auto-split the active segment on Khmer/latin sentence endings: ។ ? ! . 
+  // Multiple sentences → multiple new segments with proportional timing.
+  const autoSplitSegmentBySentences = async (idx) => {
+    if (idx < 0 || idx >= segments.length) return;
+    const seg = segments[idx];
+    const text = String(seg.translated || "").trim();
+    if (!text) { toast.error("No translation text to split"); return; }
+    // Split on Khmer full-stop ។ and Latin . ? ! while keeping the delimiter with the preceding part
+    const parts = [];
+    let buf = "";
+    for (const ch of text) {
+      buf += ch;
+      if (/[។?!\.]/.test(ch)) {
+        const t = buf.trim();
+        if (t) parts.push(t);
+        buf = "";
+      }
+    }
+    if (buf.trim()) parts.push(buf.trim());
+    if (parts.length < 2) {
+      toast.error("No sentence boundary found (។ ? ! .)");
+      return;
+    }
+    const start = seg.start || 0;
+    const end = seg.end || 0;
+    const dur = Math.max(0.1, end - start);
+    const totalChars = parts.reduce((a, p) => a + p.length, 0) || 1;
+
+    const origText = String(seg.original || "").trim();
+    // Split original text by the same punctuation (best effort, for display only)
+    const origParts = origText
+      ? (() => {
+          const op = [];
+          let ob = "";
+          for (const ch of origText) {
+            ob += ch;
+            if (/[។?!\.]/.test(ch)) { const t = ob.trim(); if (t) op.push(t); ob = ""; }
+          }
+          if (ob.trim()) op.push(ob.trim());
+          // pad/trim to match parts length
+          while (op.length < parts.length) op.push("");
+          return op.slice(0, parts.length);
+        })()
+      : parts.map(() => "");
+
+    const newPieces = [];
+    let cursor = start;
+    for (let i = 0; i < parts.length; i++) {
+      const share = parts[i].length / totalChars;
+      const pieceDur = dur * share;
+      const pStart = i === 0 ? start : cursor;
+      const pEnd = i === parts.length - 1 ? end : Number((cursor + pieceDur).toFixed(2));
+      newPieces.push({
+        ...seg,
+        start: Number(pStart.toFixed(2)),
+        end: Number(pEnd.toFixed(2)),
+        translated: parts[i],
+        original: origParts[i] || "",
+        custom_audio: null,
+        audio_path: null,
+      });
+      cursor = pEnd;
+    }
+
+    const newSegments = [
+      ...segments.slice(0, idx),
+      ...newPieces,
+      ...segments.slice(idx + 1),
+    ];
+    setSegments(newSegments);
+    try {
+      await axios.patch(
+        `${API}/projects/${projectId}`,
+        { segments: newSegments },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      toast.success(`Split into ${newPieces.length} sentences`);
+      setSelectedSegmentIdx(idx);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Auto-split failed");
+    }
+  };
+
   // Delete a segment
   const deleteSegmentAction = async (idx) => {
     if (idx < 0 || idx >= segments.length) return;
@@ -1638,6 +1799,8 @@ const Editor = () => {
               await splitSegment(selectedSegmentIdx);
             }
           }}
+          onSplitTextAtCursor={(caretPos) => splitSegmentAtTextPos(selectedSegmentIdx, caretPos)}
+          onAutoSplitSentences={() => autoSplitSegmentBySentences(selectedSegmentIdx)}
           onDelete={() => deleteSegmentAction(selectedSegmentIdx)}
           onNavigate={(dir) => {
             const next = dir === "next" ? selectedSegmentIdx + 1 : selectedSegmentIdx - 1;

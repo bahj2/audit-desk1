@@ -1,7 +1,7 @@
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useState } from "react";
 import {
   X, Play, ArrowClockwise, Microphone, Scissors, Trash,
-  CaretLeft, CaretRight, ClockCounterClockwise,
+  CaretLeft, CaretRight, ClockCounterClockwise, TextT,
 } from "@phosphor-icons/react";
 
 /**
@@ -47,6 +47,8 @@ const SegmentPropertiesPanel = ({
   onRegenerate,
   onUploadCustom,
   onSplitHere,
+  onSplitTextAtCursor,
+  onAutoSplitSentences,
   onDelete,
   onNavigate,
   onOpenVoicePicker,
@@ -58,6 +60,7 @@ const SegmentPropertiesPanel = ({
 }) => {
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
+  const [caretPos, setCaretPos] = useState(0);
 
   // Focus textarea when segment changes
   useEffect(() => {
@@ -232,7 +235,11 @@ const SegmentPropertiesPanel = ({
             onChange={(e) => {
               onTextChange && onTextChange(e.target.value);
               autoResize(e);
+              setCaretPos(e.target.selectionStart || 0);
             }}
+            onClick={(e) => setCaretPos(e.target.selectionStart || 0)}
+            onKeyUp={(e) => setCaretPos(e.target.selectionStart || 0)}
+            onSelect={(e) => setCaretPos(e.target.selectionStart || 0)}
             onBlur={() => onTextSave && onTextSave()}
             onKeyDown={handleKeyDown}
             placeholder="Enter translated text…"
@@ -245,6 +252,60 @@ const SegmentPropertiesPanel = ({
             data-testid="panel-translation-textarea"
             style={{ minHeight: 72 }}
           />
+
+          {/* Text-split tools: manual cursor split + auto-split by sentence */}
+          {(onSplitTextAtCursor || onAutoSplitSentences) && (
+            <div className="flex items-center gap-1.5 mt-1.5">
+              {onSplitTextAtCursor && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    // Prefer active selection; otherwise use caretPos
+                    const ta = textareaRef.current;
+                    let pos = caretPos;
+                    if (ta && typeof ta.selectionStart === "number") {
+                      pos = ta.selectionStart;
+                    }
+                    const textLen = String(segment.translated || "").length;
+                    if (pos <= 0 || pos >= textLen) {
+                      return;
+                    }
+                    onSplitTextAtCursor(pos);
+                  }}
+                  disabled={(() => {
+                    const len = String(segment.translated || "").length;
+                    return len < 2 || caretPos <= 0 || caretPos >= len;
+                  })()}
+                  className={`px-2 py-1 rounded-sm border text-[10px] font-medium flex items-center gap-1 transition-colors ${
+                    isDark
+                      ? "bg-amber-500/10 border-amber-500/40 hover:bg-amber-500/20 text-amber-400"
+                      : "bg-amber-50 border-amber-200 hover:bg-amber-100 text-amber-700"
+                  } disabled:opacity-40`}
+                  title="Click inside the text above first, then click this to split at the cursor"
+                  data-testid="panel-split-text-btn"
+                >
+                  <Scissors className="w-3 h-3" weight="bold" />
+                  Split text here ({caretPos})
+                </button>
+              )}
+              {onAutoSplitSentences && (
+                <button
+                  type="button"
+                  onClick={() => onAutoSplitSentences()}
+                  className={`px-2 py-1 rounded-sm border text-[10px] font-medium flex items-center gap-1 transition-colors ${
+                    isDark
+                      ? "bg-cyan-500/10 border-cyan-500/40 hover:bg-cyan-500/20 text-cyan-400"
+                      : "bg-cyan-50 border-cyan-200 hover:bg-cyan-100 text-cyan-700"
+                  }`}
+                  title="Auto-split into multiple segments on every ។ ? ! . (Khmer full-stop or Latin)"
+                  data-testid="panel-autosplit-btn"
+                >
+                  <TextT className="w-3 h-3" weight="bold" />
+                  Auto-split sentences
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Voice selection */}
