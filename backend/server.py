@@ -1256,6 +1256,171 @@ class SplitRequest(BaseModel):
     segment_id: int
     split_time: Optional[float] = None  # in seconds. If None, splits at midpoint.
 
+# ---------------- Voice Activity Detection (VAD) via ffmpeg silencedetect ----------------
+
+def _run_silencedetect(audio_path: str, noise_db: float = -30.0, min_silence_sec: float = 0.15):
+    """Run ffmpeg silencedetect and return list of (silence_start, silence_end) tuples in seconds."""
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostats", "-i", audio_path,
+        "-af", f"silencedetect=noise={noise_db}dB:d={min_silence_sec}",
+        "-f", "null", "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return []
+    output = proc.stderr or ""
+    silences = []
+    import re as _re
+    # silence_start: 3.456
+    starts = [float(m.group(1)) for m in _re.finditer(r"silence_start:\s*([\d.\-]+)", output)]
+    ends = [float(m.group(1)) for m in _re.finditer(r"silence_end:\s*([\d.\-]+)", output)]
+    # Pair up starts and ends (silence_end includes a duration on same line)
+    for i, s in enumerate(starts):
+        e = ends[i] if i < len(ends) else None
+        if e is not None:
+            silences.append((max(0.0, s), max(s, e)))
+    return silences
+
+
+def _silences_to_voice_regions(silences, total_duration):
+    """Convert silence intervals to voice-active intervals (inverse)."""
+    if not silences:
+        return [(0.0, total_duration)] if total_duration > 0 else []
+    voice = []
+    prev_end = 0.0
+    for s_start, s_end in sorted(silences):
+        if s_start > prev_end:
+            voice.append((prev_end, s_start))
+        prev_end = max(prev_end, s_end)
+    if prev_end < total_duration:
+        voice.append((prev_end, total_duration))
+    # Filter out super-short voice regions (< 80ms = likely noise)
+    return [(a, b) for a, b in voice if (b - a) >= 0.08]
+
+
+def _get_audio_duration(audio_path: str) -> float:
+    """Get audio duration in seconds via ffprobe."""
+    try:
+        cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+               "-of", "default=noprint_wrappers=1:nokey=1", audio_path]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        return float((proc.stdout or "0").strip())
+    except Exception:
+        return 0.0
+
+
+class DetectVoiceBoundariesRequest(BaseModel):
+    noise_db: Optional[float] = -30.0
+    min_silence_sec: Optional[float] = 0.15
+
+
+@api_router.post("/projects/{project_id}/detect-voice-boundaries")
+async def detect_voice_boundaries(project_id: str, req: DetectVoiceBoundariesRequest = DetectVoiceBoundariesRequest(), authorization: str = Header(None)):
+    """Detect voice-active regions in the original audio using ffmpeg silencedetect.
+
+    Returns list of [start, end] intervals (in seconds) where voice is active.
+    """
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not project.get("original_file_path"):
+        raise HTTPException(status_code=400, detail="Project has no audio/video source")
+
+    file_data, _ = get_object(project["original_file_path"])
+    import tempfile as _tf
+    suffix = ".mp4" if project.get("file_type") == "video" else ".wav"
+    with _tf.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+        tf.write(file_data)
+        src_path = tf.name
+
+    try:
+        # Extract mono 16kHz audio for faster detection
+        wav_path = src_path + ".vad.wav"
+        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-nostats", "-i", src_path,
+                        "-ac", "1", "-ar", "16000", "-vn", wav_path],
+                       capture_output=True, timeout=300)
+        duration = _get_audio_duration(wav_path)
+        silences = _run_silencedetect(wav_path, req.noise_db or -30.0, req.min_silence_sec or 0.15)
+        voice_regions = _silences_to_voice_regions(silences, duration)
+        return {
+            "duration": duration,
+            "voice_regions": [{"start": round(a, 2), "end": round(b, 2)} for a, b in voice_regions],
+            "silence_regions": [{"start": round(a, 2), "end": round(b, 2)} for a, b in silences],
+            "noise_db": req.noise_db,
+            "min_silence_sec": req.min_silence_sec,
+        }
+    finally:
+        for p in [src_path, src_path + ".vad.wav"]:
+            try: os.unlink(p)
+            except Exception: pass
+
+
+class SnapToVoiceRequest(BaseModel):
+    voice_regions: Optional[list] = None  # list of {start, end} — if None, auto-detect
+    max_snap_sec: Optional[float] = 0.6   # don't snap more than this far (safety)
+
+
+@api_router.post("/projects/{project_id}/snap-to-voice")
+async def snap_segments_to_voice(project_id: str, req: SnapToVoiceRequest, authorization: str = Header(None)):
+    """Snap each segment's start/end to the nearest voice boundary.
+
+    For each existing segment, find the voice-active region that best overlaps it
+    and adjust start/end to align with that region's boundaries (if within max_snap_sec).
+    """
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    segments = project.get("segments", [])
+    if not segments:
+        raise HTTPException(status_code=400, detail="No segments to snap")
+
+    # Use provided regions or auto-detect
+    voice_regions = req.voice_regions
+    if not voice_regions:
+        detection = await detect_voice_boundaries(project_id, DetectVoiceBoundariesRequest(), authorization)
+        voice_regions = detection.get("voice_regions", [])
+    if not voice_regions:
+        raise HTTPException(status_code=400, detail="No voice activity detected in audio")
+
+    regions = [(float(r.get("start", 0)), float(r.get("end", 0))) for r in voice_regions]
+    max_snap = float(req.max_snap_sec or 0.6)
+    snapped_count = 0
+    new_segments = []
+    for seg in segments:
+        s = float(seg.get("start", 0))
+        e = float(seg.get("end", 0))
+        # Find voice region with maximum overlap
+        best = None
+        best_overlap = 0.0
+        for rs, re_ in regions:
+            ov = max(0.0, min(e, re_) - max(s, rs))
+            if ov > best_overlap:
+                best_overlap = ov
+                best = (rs, re_)
+        if best:
+            rs, re_ = best
+            new_s = rs if abs(rs - s) <= max_snap else s
+            new_e = re_ if abs(re_ - e) <= max_snap else e
+            # Ensure order
+            if new_e - new_s < 0.1:
+                new_s, new_e = s, e
+            if new_s != s or new_e != e:
+                snapped_count += 1
+            new_seg = {**seg, "start": round(new_s, 2), "end": round(new_e, 2)}
+        else:
+            new_seg = seg
+        new_segments.append(new_seg)
+
+    await db.projects.update_one(
+        {"project_id": project_id},
+        {"$set": {"segments": new_segments, "updated_at": datetime.now(timezone.utc).isoformat()}}
+    )
+    return {"segments": new_segments, "snapped_count": snapped_count, "total": len(new_segments)}
+
+
 @api_router.post("/projects/{project_id}/split-segment")
 async def split_segment(project_id: str, req: SplitRequest, authorization: str = Header(None)):
     user = await get_current_user(authorization)
