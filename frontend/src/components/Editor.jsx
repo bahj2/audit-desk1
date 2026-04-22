@@ -912,52 +912,54 @@ const Editor = () => {
                     isDark={d}
                   />
                 )}
-                {segments.length > 0 && (originalVideoUrl || audioUrl) && (
-                  <div className="mt-2">
-                    <WaveformTimeline
-                      audioUrl={audioUrl || originalVideoUrl}
-                      segments={segments}
-                      actors={actors}
-                      activeIdx={activeSegmentIdx}
-                      currentTime={currentTime}
-                      onSeek={(t) => seekToTime(t, false)}
-                      onSegmentClick={(idx) => { setSelectedSegmentIdx(idx); seekToTime(segments[idx].start || 0, true); }}
-                      onSegmentResize={handleSegmentResize}
-                      onDropAudio={handleDropAudioOnSegment}
-                      isDark={d}
-                    />
-                    <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                      <button
-                        onClick={splitSegmentAtPlayhead}
-                        disabled={activeSegmentIdx < 0}
-                        data-testid="split-playhead-btn"
-                        className={`px-2.5 py-1.5 rounded-sm text-[11px] font-medium transition-all flex items-center gap-1.5 ${d?'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/40':'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'} disabled:opacity-40`}
-                        title="Split active segment at video playhead"
-                      >
-                        <Scissors className="w-3 h-3" weight="bold" />
-                        Split at playhead
-                      </button>
-                      <button
-                        onClick={snapSegmentsToVoice}
-                        disabled={snapping || segments.length === 0}
-                        data-testid="snap-to-voice-btn"
-                        className={`px-2.5 py-1.5 rounded-sm text-[11px] font-medium transition-all flex items-center gap-1.5 ${d?'bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/40':'bg-cyan-50 hover:bg-cyan-100 text-cyan-700 border border-cyan-200'} disabled:opacity-40`}
-                        title="Snap each segment's start/end to where the original voice actually speaks (uses ffmpeg silence detection)"
-                      >
-                        <Waveform className={`w-3 h-3 ${snapping ? 'animate-pulse' : ''}`} weight="bold" />
-                        {snapping ? "Snapping…" : "Snap to voice"}
-                      </button>
-                      {activeSegmentIdx >= 0 && (
-                        <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>
-                          → Segment {activeSegmentIdx + 1} active
-                        </span>
-                      )}
-                      <span className={`text-[10px] ml-auto ${d?'text-zinc-500':'text-zinc-400'}`}>
-                        Tip: drag an audio file onto a segment to replace its voice
-                      </span>
-                    </div>
-                  </div>
-                )}
+              </div>
+            )}
+
+            {/* Waveform timeline + Snap-to-voice + drag-drop audio — works for both video and audio-only projects */}
+            {segments.length > 0 && (originalVideoUrl || audioUrl) && (
+              <div>
+                <WaveformTimeline
+                  audioUrl={audioUrl || originalVideoUrl}
+                  segments={segments}
+                  actors={actors}
+                  activeIdx={activeSegmentIdx}
+                  currentTime={currentTime}
+                  onSeek={(t) => seekToTime(t, false)}
+                  onSegmentClick={(idx) => { setSelectedSegmentIdx(idx); seekToTime(segments[idx].start || 0, true); }}
+                  onSegmentResize={handleSegmentResize}
+                  onDropAudio={handleDropAudioOnSegment}
+                  isDark={d}
+                />
+                <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+                  <button
+                    onClick={splitSegmentAtPlayhead}
+                    disabled={activeSegmentIdx < 0}
+                    data-testid="split-playhead-btn"
+                    className={`px-2.5 py-1.5 rounded-sm text-[11px] font-medium transition-all flex items-center gap-1.5 ${d?'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/40':'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'} disabled:opacity-40`}
+                    title="Split active segment at video playhead"
+                  >
+                    <Scissors className="w-3 h-3" weight="bold" />
+                    Split at playhead
+                  </button>
+                  <button
+                    onClick={snapSegmentsToVoice}
+                    disabled={snapping || segments.length === 0}
+                    data-testid="snap-to-voice-btn"
+                    className={`px-2.5 py-1.5 rounded-sm text-[11px] font-medium transition-all flex items-center gap-1.5 ${d?'bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/40':'bg-cyan-50 hover:bg-cyan-100 text-cyan-700 border border-cyan-200'} disabled:opacity-40`}
+                    title="Snap each segment's start/end to where the original voice actually speaks (uses ffmpeg silence detection)"
+                  >
+                    <Waveform className={`w-3 h-3 ${snapping ? 'animate-pulse' : ''}`} weight="bold" />
+                    {snapping ? "Snapping…" : "Snap to voice"}
+                  </button>
+                  {activeSegmentIdx >= 0 && (
+                    <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>
+                      → Segment {activeSegmentIdx + 1} active
+                    </span>
+                  )}
+                  <span className={`text-[10px] ml-auto ${d?'text-zinc-500':'text-zinc-400'}`}>
+                    Tip: drag an audio file onto a segment to replace its voice
+                  </span>
+                </div>
               </div>
             )}
 

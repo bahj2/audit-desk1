@@ -1,10 +1,10 @@
 # VoxiDub - PRD
 
 ## Problem Statement
-Build a video/audio dubbing platform with AI transcription, translation, TTS voices, subtitle editing, AI vocal removal, standalone video/audio tools, and desktop .exe app.
+Build a video/audio dubbing platform with AI transcription, translation, TTS voices, subtitle editing, AI vocal removal, standalone video/audio tools, and desktop .exe app. Khmer is a first-class language; editor UX follows Kapwing-style canvas editing.
 
 ## Architecture
-- Frontend: React | Backend: FastAPI | Database: MongoDB | Storage: Local
+- Frontend: React + Tailwind + wavesurfer.js (canvas timeline) | Backend: FastAPI | Database: MongoDB | Storage: Local
 - Auth: Email/Password + Google OAuth
 - Desktop: Electron + Python backend
 
@@ -26,15 +26,15 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Auto-delete projects after 6 hours
 - [x] License key system API (generate/check/activate)
 - [x] Desktop app structure (Electron + build scripts)
+- [x] **Mini-Kapwing Editor Phase 1** — WaveformTimeline (wavesurfer.js), SegmentPropertiesPanel, live subtitle overlay, split-at-playhead (2026-04-21)
+- [x] **VAD Snap-to-Voice** — ffmpeg silencedetect-based endpoint + "Snap to voice" button that adjusts segment boundaries to where original voice actually speaks (2026-04-22)
+- [x] **Per-segment Speed slider + fit/density indicator** — chars/sec meter with Good/Tight/Overflow coloring; debounced PATCH persistence (2026-04-22)
+- [x] **Drag-and-drop audio onto waveform segment** — live highlight + direct upload to that segment (2026-04-22)
+- [x] **Fix dead `run_demucs_chunked` reference** in /api/tools/voice-replace (2026-04-22)
+- [x] Audio-only projects can now use WaveformTimeline + Snap-to-Voice (previously gated to video only) (2026-04-22)
 
 ## Desktop App (.exe)
-- `/app/desktop/` — Electron project
-- `main.js` — Electron main process, starts Python backend
-- `preload.js` — Bridge between Electron and React
-- `license.js` — License key validation
-- `splash.html` — Loading screen
-- `build-win.bat` — Auto build script
-- `BUILD_GUIDE.md` — Complete build instructions
+- `/app/desktop/` — Electron project (main, preload, license, splash, build scripts)
 - License API: POST /api/license/check, /activate, /generate
 
 ## Upcoming Tasks
@@ -43,10 +43,23 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [ ] Queue system for multiple users (P1)
 
 ## Future Tasks
+- [ ] Mini-Kapwing Phase 2: drag-to-move segments, video-thumbnails track, Ctrl+F find/replace (P1)
+- [ ] Install `transformers` + `sklearn` lazily on first use (P2, disk-space saver)
 - [ ] Telegram bot integration (P1)
 - [ ] Cloud APIs (Replicate) for heavy processing (P1)
 - [ ] AI voice cloning — needs GPU (P2)
 - [ ] Mobile-friendly layout (P2)
 - [ ] Export different video quality (P2)
 - [ ] Team workspace (P3)
-- [ ] Refactor server.py into routes/services (P1)
+- [ ] Refactor server.py (>3400 lines) into routes/services (P1)
+
+## Tech Notes
+- VAD endpoints: `POST /api/projects/{id}/detect-voice-boundaries`, `POST /api/projects/{id}/snap-to-voice`
+- Per-segment speed stored as `segment.speed` (0.5–2.0, default 1.0); read by `/regenerate-segment/{idx}`
+- `extract_background_audio()` is the authoritative demucs function — do not re-add `run_demucs_chunked`
+- Disk usage at 6.9GB/9.8GB as of 2026-04-22 — keep an eye on /app
+
+## Tests
+- `backend/tests/test_vad_and_speed.py` — 7 unit tests (VAD helpers, fit_audio_to_duration)
+- `backend/tests/test_iteration15_vad_speed_dragdrop.py` — 9 integration tests
+- All 16 pass as of 2026-04-22
