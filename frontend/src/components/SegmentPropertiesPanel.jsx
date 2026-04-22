@@ -331,6 +331,16 @@ const SegmentPropertiesPanel = ({
             data-testid="panel-voice-picker-btn"
           >
             <div className="flex items-center gap-2 min-w-0 flex-1">
+              {voiceProvider === "kiri" && (
+                <span
+                  data-testid="panel-voice-provider-badge"
+                  className={`text-[8px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                    isDark ? "bg-orange-500/20 text-orange-300" : "bg-orange-100 text-orange-700"
+                  }`}
+                >
+                  KIRI
+                </span>
+              )}
               {voiceProvider === "gemini" && (
                 <span
                   data-testid="panel-voice-provider-badge"

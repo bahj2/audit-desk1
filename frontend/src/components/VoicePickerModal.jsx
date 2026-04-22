@@ -39,20 +39,28 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
   const [previewLoading, setPreviewLoading] = useState(null);
   const [geminiVoices, setGeminiVoices] = useState([]);
   const [geminiExpanded, setGeminiExpanded] = useState(true);
+  const [kiriVoices, setKiriVoices] = useState([]);
+  const [kiriExpanded, setKiriExpanded] = useState(true);
   const audioRef = useRef(null);
 
-  // Fetch all Edge TTS voices + Gemini voices from API
+  // Fetch all Edge TTS voices + Gemini voices + Kiri voices from API
   const fetchAllVoices = useCallback(async () => {
     setLoading(true);
     try {
-      const [edgeRes, gemRes] = await Promise.allSettled([
+      const [edgeRes, gemRes, kiriRes] = await Promise.allSettled([
         axios.get(`${API}/edge-voices`),
         axios.get(`${API}/gemini-voices`),
+        axios.get(`${API}/kiri-voices`),
       ]);
       if (edgeRes.status === "fulfilled") setAllVoices(edgeRes.value.data);
       else setAllVoices(null);
       if (gemRes.status === "fulfilled") setGeminiVoices(gemRes.value.data.voices || []);
       else setGeminiVoices([]);
+      if (kiriRes.status === "fulfilled" && kiriRes.value.data.enabled) {
+        setKiriVoices(kiriRes.value.data.voices || []);
+      } else {
+        setKiriVoices([]);
+      }
       // Auto-expand target language or Khmer
       const targetLang = targetLanguage?.split("-")[0] || "km";
       setExpandedLang(targetLang);
@@ -71,15 +79,20 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
     setPreviewLoading(null);
   };
 
-  const previewVoice = async (voiceName, isGemini = false) => {
+  const previewVoice = async (voiceName, provider = "edge") => {
     if (playingVoice === voiceName) { stopPreview(); return; }
     stopPreview();
     setPreviewLoading(voiceName);
     try {
       let r;
-      if (isGemini) {
+      if (provider === "gemini") {
         r = await axios.post(`${API}/gemini-tts-preview`, {
           text: "Hello, this is a voice preview.",
+          voice_name: voiceName,
+        }, { responseType: "blob", timeout: 20000 });
+      } else if (provider === "kiri") {
+        r = await axios.post(`${API}/kiri-tts-preview`, {
+          text: "សួស្តី! នេះជាសំឡេងសាកល្បង។",
           voice_name: voiceName,
         }, { responseType: "blob", timeout: 20000 });
       } else {
@@ -199,6 +212,71 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
               </div>
             ) : (
               <div className="space-y-1">
+                {/* Kiri TTS voices — Khmer-native (best Khmer quality) */}
+                {kiriVoices.length > 0 && (
+                  (() => {
+                    const kiriFiltered = searchLower
+                      ? kiriVoices.filter(v =>
+                          v.name.toLowerCase().includes(searchLower) ||
+                          (v.khmer_name || "").toLowerCase().includes(searchLower) ||
+                          (v.khmer_name || "").includes(search) ||
+                          "kiri".includes(searchLower) ||
+                          "khmer".includes(searchLower)
+                        )
+                      : kiriVoices;
+                    if (kiriFiltered.length === 0) return null;
+                    return (
+                      <div>
+                        <button
+                          data-testid="lang-toggle-kiri"
+                          onClick={() => setKiriExpanded(e => !e)}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-sm transition-colors ${
+                            d ? 'hover:bg-zinc-800' : 'hover:bg-zinc-50'
+                          } ${(kiriExpanded || !!searchLower) ? (d ? 'bg-zinc-800' : 'bg-zinc-50') : ''}`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <SpeakerHigh className={`w-3.5 h-3.5 ${d ? 'text-orange-400' : 'text-orange-600'}`} weight="fill" />
+                            <span className={`text-xs font-bold uppercase tracking-wider ${d ? 'text-orange-300' : 'text-orange-700'}`}>
+                              Kiri TTS
+                            </span>
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded ${d ? 'bg-orange-900/40 text-orange-400' : 'bg-orange-50 text-orange-700'}`}>
+                              {kiriFiltered.length}
+                            </span>
+                            <span className={`text-[9px] font-semibold uppercase tracking-wider ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                              Khmer native · studio
+                            </span>
+                          </div>
+                          <CaretDown className={`w-3.5 h-3.5 transition-transform ${(kiriExpanded || !!searchLower) ? 'rotate-180' : ''} ${d ? 'text-zinc-500' : 'text-zinc-400'}`} />
+                        </button>
+                        {(kiriExpanded || !!searchLower) && (
+                          <div className="grid grid-cols-2 gap-1.5 px-2 py-2">
+                            {kiriFiltered.map(v => {
+                              const isMale = v.gender === "MALE";
+                              const displayName = v.khmer_name
+                                ? `${v.khmer_name} · ${v.name}`
+                                : v.name;
+                              const label = `${displayName}${v.style && v.style !== 'Standard' ? ' — ' + v.style : ''}`;
+                              return (
+                                <VoiceButton
+                                  key={`kiri-${v.name}`}
+                                  voice={{ id: `kiri_${v.name}`, name: label, voice: v.name }}
+                                  isMale={isMale}
+                                  d={d}
+                                  isPlaying={playingVoice === v.name}
+                                  isLoading={previewLoading === v.name}
+                                  onSelect={() => onSelect({ provider: "kiri", voiceId: v.name, voiceName: displayName, gender: isMale ? "male" : "female" })}
+                                  onPreview={() => previewVoice(v.name, "kiri")}
+                                  isKiri
+                                />
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
+                )}
+
                 {/* Gemini 3.1 Flash TTS voices — supports Khmer + 70+ languages natively */}
                 {geminiVoices.length > 0 && (
                   (() => {
@@ -252,7 +330,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                                   isPlaying={playingVoice === v.name}
                                   isLoading={previewLoading === v.name}
                                   onSelect={() => onSelect({ provider: "gemini", voiceId: v.name, voiceName: displayName, gender: isMale ? "male" : "female" })}
-                                  onPreview={() => previewVoice(v.name, true)}
+                                  onPreview={() => previewVoice(v.name, "gemini")}
                                   isGemini
                                 />
                               );
@@ -351,7 +429,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
 };
 
 // Single voice button component
-const VoiceButton = ({ voice, isMale, d, isPlaying, isLoading, onSelect, onPreview, isMMS, isGemini }) => (
+const VoiceButton = ({ voice, isMale, d, isPlaying, isLoading, onSelect, onPreview, isMMS, isGemini, isKiri }) => (
   <div className={`flex items-center gap-1.5 px-2.5 py-2 rounded-sm border text-left transition-all group ${
     d ? 'bg-zinc-800 border-zinc-700 hover:border-zinc-500' : 'bg-white border-black/10 hover:border-zinc-400'
   }`}>
@@ -388,10 +466,12 @@ const VoiceButton = ({ voice, isMale, d, isPlaying, isLoading, onSelect, onPrevi
           )}
         </button>
         <span className={`text-[8px] font-bold shrink-0 ${
-          isGemini
+          isKiri
+            ? (d ? 'text-orange-400' : 'text-orange-600')
+            : isGemini
             ? (d ? 'text-purple-400' : 'text-purple-600')
             : (d ? 'text-emerald-400' : 'text-emerald-500')
-        }`}>{isGemini ? 'GEMINI' : 'EDGE'}</span>
+        }`}>{isKiri ? 'KIRI' : isGemini ? 'GEMINI' : 'EDGE'}</span>
       </>
     )}
   </div>

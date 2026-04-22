@@ -341,10 +341,15 @@ const Editor = () => {
       try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
       toast.success(`Google Voice: ${voiceData.voiceName}`);
     } else if (voiceData.provider === "gemini") {
-      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gemini", gemini_voice: voiceData.voiceId, gemini_voice_display: voiceData.voiceName, gcloud_voice: null, gcloud_language: null } : a);
+      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gemini", gemini_voice: voiceData.voiceId, gemini_voice_display: voiceData.voiceName, gcloud_voice: null, gcloud_language: null, kiri_voice: null } : a);
       setActors(updated);
       try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
       toast.success(`Gemini Voice: ${voiceData.voiceName}`);
+    } else if (voiceData.provider === "kiri") {
+      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "kiri", kiri_voice: voiceData.voiceId, kiri_voice_display: voiceData.voiceName, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
+      setActors(updated);
+      try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
+      toast.success(`Kiri Voice: ${voiceData.voiceName}`);
     }
   };
 
@@ -1924,9 +1929,11 @@ const Editor = () => {
             if (!a) return "Auto (default)";
             // Determine provider robustly: explicit tts_provider wins, else infer from fields
             const provider = a.tts_provider
-              || (a.gemini_voice ? "gemini"
+              || (a.kiri_voice ? "kiri"
+                  : a.gemini_voice ? "gemini"
                   : a.gcloud_voice ? "gcloud"
                   : "edge");
+            if (provider === "kiri") return a.kiri_voice_display || a.kiri_voice || "Kiri voice";
             if (provider === "gemini") return a.gemini_voice_display || a.gemini_voice || "Gemini voice";
             if (provider === "gcloud") return a.gcloud_voice || "Google voice";
             return a.voice || "Auto (default)";
@@ -1935,7 +1942,8 @@ const Editor = () => {
             const a = actors.find(a => a.id === segments[selectedSegmentIdx].speaker);
             if (!a) return "edge";
             return a.tts_provider
-              || (a.gemini_voice ? "gemini"
+              || (a.kiri_voice ? "kiri"
+                  : a.gemini_voice ? "gemini"
                   : a.gcloud_voice ? "gcloud"
                   : "edge");
           })()}

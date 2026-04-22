@@ -35,6 +35,7 @@ EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY')
 CAMB_API_KEY = os.environ.get('CAMB_API_KEY')
 GOOGLE_CLOUD_TTS_API_KEY = os.environ.get('GOOGLE_CLOUD_TTS_API_KEY')
 GEMINI_TTS_API_KEY = os.environ.get('GEMINI_TTS_API_KEY')
+KIRI_TTS_API_KEY = os.environ.get('KIRI_TTS_API_KEY')
 
 GOOGLE_TTS_SYNTHESIZE_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
 GOOGLE_TTS_VOICES_URL = "https://texttospeech.googleapis.com/v1/voices"
@@ -1996,8 +1997,10 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     # Infer provider robustly: explicit tts_provider wins, else presence of fields
     if actor:
         _p = actor.get("tts_provider")
-        if _p in ("gemini", "gcloud", "edge"):
+        if _p in ("gemini", "gcloud", "edge", "kiri"):
             provider = _p
+        elif actor.get("kiri_voice"):
+            provider = "kiri"
         elif actor.get("gemini_voice"):
             provider = "gemini"
         elif actor.get("gcloud_voice"):
@@ -2008,8 +2011,18 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
         provider = "edge"
     audio_seg = None
 
+    # Try Kiri TTS (Khmer-native — best Khmer quality)
+    if provider == "kiri" and KIRI_TTS_API_KEY and actor and actor.get("kiri_voice"):
+        try:
+            audio_bytes = await synthesize_kiri_tts(text=seg["translated"], voice_name=actor["kiri_voice"])
+            # Kiri returns WAV even though content-type says audio/mpeg — let ffmpeg auto-detect
+            audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
+            audio_seg = normalize_tts_loudness(audio_seg)
+        except Exception as e:
+            logger.warning(f"Kiri TTS failed for segment {segment_idx}, will try Gemini/Edge: {str(e)[:150]}")
+
     # Try Gemini TTS
-    if provider == "gemini" and GEMINI_TTS_API_KEY and actor and actor.get("gemini_voice"):
+    if audio_seg is None and provider == "gemini" and GEMINI_TTS_API_KEY and actor and actor.get("gemini_voice"):
         mods = {
             "speed": actor.get("gemini_speed", "normal"),
             "pitch": actor.get("gemini_pitch", "normal"),
@@ -2247,19 +2260,22 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
 
         custom_pairs, tts_segments = separate_custom_and_tts_segments(segments, actor_voice_map)
 
-        # Build actor provider map (edge vs gcloud vs gemini)
+        # Build actor provider map (edge vs gcloud vs gemini vs kiri)
         actor_provider_map = {}
         actor_gcloud_voice_map = {}
         actor_gcloud_lang_map = {}
         actor_gemini_voice_map = {}
         actor_gemini_mods_map = {}
+        actor_kiri_voice_map = {}
         for a in actors:
             # Infer provider robustly: explicit tts_provider wins, else use presence of
             # provider-specific fields. This fixes projects created before tts_provider
             # was always set (user picked Gemini voice but DB still had tts_provider=edge).
             explicit_provider = a.get("tts_provider")
-            if explicit_provider in ("gemini", "gcloud", "edge"):
+            if explicit_provider in ("kiri", "gemini", "gcloud", "edge"):
                 actor_provider_map[a["id"]] = explicit_provider
+            elif a.get("kiri_voice"):
+                actor_provider_map[a["id"]] = "kiri"
             elif a.get("gemini_voice"):
                 actor_provider_map[a["id"]] = "gemini"
             elif a.get("gcloud_voice"):
@@ -2272,6 +2288,8 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                 actor_gcloud_lang_map[a["id"]] = a["gcloud_language"]
             if a.get("gemini_voice"):
                 actor_gemini_voice_map[a["id"]] = a["gemini_voice"]
+            if a.get("kiri_voice"):
+                actor_kiri_voice_map[a["id"]] = a["kiri_voice"]
             actor_gemini_mods_map[a["id"]] = {
                 "speed": a.get("gemini_speed", "normal"),
                 "pitch": a.get("gemini_pitch", "normal"),
@@ -2294,6 +2312,27 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             provider = actor_provider_map.get(speaker, "edge")
             seg_duration_ms = int((seg.get("end", 0) - seg.get("start", 0)) * 1000)
             seg_speed = float(seg.get("speed", "1.0"))
+
+            # Kiri TTS (Khmer-native provider — tried FIRST for kiri-assigned actors)
+            if provider == "kiri" and KIRI_TTS_API_KEY and speaker in actor_kiri_voice_map:
+                for attempt in range(2):
+                    try:
+                        audio_bytes = await synthesize_kiri_tts(
+                            text=seg["translated"],
+                            voice_name=actor_kiri_voice_map[speaker],
+                        )
+                        # Kiri returns WAV; content-type mislabelled → auto-detect
+                        audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
+                        audio_seg = normalize_tts_loudness(audio_seg)
+                        if seg_duration_ms > 0:
+                            audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
+                        return (seg, audio_seg)
+                    except Exception as e:
+                        err_str = str(e)
+                        logger.warning(f"Kiri TTS attempt {attempt+1}/2 failed: {err_str[:150]}")
+                        if attempt < 1:
+                            await asyncio.sleep(2)
+                logger.error("Kiri TTS failed, falling back to Edge TTS")
 
             # Google Cloud TTS
             if provider == "gcloud" and GOOGLE_CLOUD_TTS_API_KEY and speaker in actor_gcloud_voice_map:
@@ -3057,6 +3096,59 @@ async def synthesize_gcloud_tts(text: str, voice_name: str, language_code: str, 
 
 # ===== Gemini TTS Integration =====
 
+# Kiri TTS (Khmer-native cloud provider — https://www.kiritts.com)
+# 12 standard Khmer voices + voice cloning on Studio/Studio Max plans.
+# API is OpenAI-audio-speech-compatible: POST /v1/audio/speech with {model, input, voice}
+KIRI_TTS_BASE_URL = "https://api.kiritts.com/v1"
+KIRI_TTS_MODEL = "kiritts-1"
+KIRI_TTS_VOICES = [
+    {"name": "Chanda",  "khmer_name": "ចន្ទ័",      "gender": "MALE",   "style": "Standard"},
+    {"name": "Bora",    "khmer_name": "បូរ៉ា",     "gender": "MALE",   "style": "Standard"},
+    {"name": "Arun",    "khmer_name": "អរុណ",      "gender": "MALE",   "style": "Standard"},
+    {"name": "Maly",    "khmer_name": "ម៉ាលី",     "gender": "FEMALE", "style": "Standard"},
+    {"name": "Neary",   "khmer_name": "នារី",      "gender": "FEMALE", "style": "Standard"},
+    {"name": "Oudom",   "khmer_name": "ឧត្តម",     "gender": "MALE",   "style": "Standard"},
+    {"name": "Phanin",  "khmer_name": "ផានីន",    "gender": "FEMALE", "style": "Standard"},
+    {"name": "Rithy",   "khmer_name": "រិទ្ធី",    "gender": "MALE",   "style": "Standard"},
+    {"name": "Setha",   "khmer_name": "សេដ្ឋា",   "gender": "MALE",   "style": "Standard"},
+    {"name": "Theary",  "khmer_name": "ធារី",     "gender": "FEMALE", "style": "Standard"},
+    {"name": "Bosba",   "khmer_name": "បុស្បា",   "gender": "FEMALE", "style": "Standard"},
+    {"name": "Borey",   "khmer_name": "បូរី",     "gender": "MALE",   "style": "Standard"},
+]
+
+
+async def synthesize_kiri_tts(text: str, voice_name: str = "Kiri") -> bytes:
+    """Synthesize speech via Kiri TTS. Returns MP3 bytes (content-type=audio/mpeg).
+
+    Raises HTTPException on failure so callers can cleanly fall back.
+    """
+    if not KIRI_TTS_API_KEY:
+        raise HTTPException(status_code=400, detail="KIRI_TTS_API_KEY not configured")
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            r = await client.post(
+                f"{KIRI_TTS_BASE_URL}/audio/speech",
+                headers={
+                    "Authorization": f"Bearer {KIRI_TTS_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": KIRI_TTS_MODEL,
+                    "input": text,
+                    "voice": voice_name,
+                },
+            )
+            if r.status_code != 200:
+                detail = r.text[:300]
+                raise HTTPException(status_code=r.status_code, detail=f"Kiri TTS {r.status_code}: {detail}")
+            return r.content
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Kiri TTS request failed: {str(e)[:200]}")
+
+
 GEMINI_TTS_VOICES = [
     # Official 30 prebuilt voices from Gemini 3.1 Flash TTS (April 2026 release)
     # khmer_name: friendly Khmer display name. `name` must stay English for the API.
@@ -3116,6 +3208,33 @@ async def preview_gemini_tts(req: GeminiTTSRequest):
         return Response(content=audio_bytes, media_type="audio/wav")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)[:200])
+
+
+# ===== Kiri TTS public endpoints =====
+
+@api_router.get("/kiri-voices")
+async def list_kiri_voices():
+    """List available Kiri TTS voices (Khmer-native)."""
+    if not KIRI_TTS_API_KEY:
+        return {"voices": [], "total": 0, "enabled": False}
+    return {"voices": KIRI_TTS_VOICES, "total": len(KIRI_TTS_VOICES), "enabled": True}
+
+
+class KiriTTSRequest(BaseModel):
+    text: str
+    voice_name: str = "Kiri"
+
+
+@api_router.post("/kiri-tts-preview")
+async def preview_kiri_tts(req: KiriTTSRequest):
+    """Preview a Kiri TTS voice. Kiri returns WAV (mislabelled as audio/mpeg)."""
+    if not KIRI_TTS_API_KEY:
+        raise HTTPException(status_code=400, detail="Kiri TTS not configured")
+    audio_bytes = await synthesize_kiri_tts(req.text, req.voice_name)
+    # First 4 bytes of WAV = "RIFF"; if so return audio/wav, else audio/mpeg
+    is_wav = audio_bytes[:4] == b"RIFF"
+    return Response(content=audio_bytes, media_type="audio/wav" if is_wav else "audio/mpeg")
+
 
 async def synthesize_gemini_tts(text: str, voice_name: str) -> bytes:
     """Synthesize speech using Gemini TTS. Returns WAV bytes."""
