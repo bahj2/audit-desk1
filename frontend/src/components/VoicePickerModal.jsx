@@ -205,6 +205,8 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                     const gemFiltered = searchLower
                       ? geminiVoices.filter(v =>
                           v.name.toLowerCase().includes(searchLower) ||
+                          (v.khmer_name || "").toLowerCase().includes(searchLower) ||
+                          (v.khmer_name || "").includes(search) ||
                           (v.style || "").toLowerCase().includes(searchLower) ||
                           "gemini".includes(searchLower)
                         )
@@ -237,15 +239,19 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                           <div className="grid grid-cols-2 gap-1.5 px-2 py-2">
                             {gemFiltered.map(v => {
                               const isMale = v.gender === "MALE";
+                              const displayName = v.khmer_name
+                                ? `${v.khmer_name} · ${v.name}`
+                                : v.name;
+                              const label = `${displayName} — ${v.style}`;
                               return (
                                 <VoiceButton
                                   key={`gem-${v.name}`}
-                                  voice={{ id: `gemini_${v.name}`, name: `${v.name} (${v.style})`, voice: v.name }}
+                                  voice={{ id: `gemini_${v.name}`, name: label, voice: v.name }}
                                   isMale={isMale}
                                   d={d}
                                   isPlaying={playingVoice === v.name}
                                   isLoading={previewLoading === v.name}
-                                  onSelect={() => onSelect({ provider: "gemini", voiceId: v.name, voiceName: `${v.name} (${v.style})`, gender: isMale ? "male" : "female" })}
+                                  onSelect={() => onSelect({ provider: "gemini", voiceId: v.name, voiceName: displayName, gender: isMale ? "male" : "female" })}
                                   onPreview={() => previewVoice(v.name, true)}
                                   isGemini
                                 />
