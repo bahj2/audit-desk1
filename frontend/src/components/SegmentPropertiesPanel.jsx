@@ -42,6 +42,7 @@ const SegmentPropertiesPanel = ({
   onTextChange,
   onTextSave,
   onSpeedChange,
+  onStyleChange,
   onSeekToSegment,
   onPlayPreview,
   onRegenerate,
@@ -340,6 +341,77 @@ const SegmentPropertiesPanel = ({
             </div>
           )}
         </div>
+
+        {/* Per-segment Delivery Style — makes voice sound like movie / drama / horror etc. (Gemini only) */}
+        {(() => {
+          const STYLES = [
+            { id: "", label: "Natural",    emoji: "🔘", tag: "" },
+            { id: "drama",    label: "Drama",    emoji: "🎭", tag: "dramatic, intense" },
+            { id: "movie",    label: "Movie",    emoji: "🎬", tag: "cinematic, narrator" },
+            { id: "narrator", label: "Narrator", emoji: "📖", tag: "calm, storytelling" },
+            { id: "news",     label: "News",     emoji: "📺", tag: "professional, clear" },
+            { id: "excited",  label: "Excited",  emoji: "🔥", tag: "excited, energetic" },
+            { id: "sad",      label: "Sad",      emoji: "😢", tag: "sad, somber" },
+            { id: "angry",    label: "Angry",    emoji: "😠", tag: "angry, intense" },
+            { id: "whisper",  label: "Whisper",  emoji: "🤫", tag: "whispering, quiet" },
+            { id: "romantic", label: "Romantic", emoji: "💞", tag: "romantic, warm" },
+            { id: "horror",   label: "Horror",   emoji: "😱", tag: "scared, tense" },
+            { id: "comedy",   label: "Comedy",   emoji: "🤣", tag: "playful, laughing" },
+          ];
+          const currentStyle = String(segment.style || "");
+          return (
+            <div
+              className={`pt-3 border-t ${isDark ? "border-zinc-800" : "border-black/10"}`}
+              data-testid="panel-style-section"
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  className={`text-[10px] uppercase tracking-wider font-semibold ${
+                    isDark ? "text-zinc-400" : "text-zinc-500"
+                  }`}
+                >
+                  Delivery style
+                </label>
+                <span className={`text-[9px] ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
+                  Gemini voices only
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {STYLES.map((s) => {
+                  const active = currentStyle === s.id;
+                  return (
+                    <button
+                      key={s.id || "none"}
+                      type="button"
+                      onClick={() => onStyleChange && onStyleChange(s.id)}
+                      data-testid={`panel-style-${s.id || "natural"}`}
+                      className={`px-2 py-1 rounded-sm border text-[10px] font-medium flex items-center gap-1 transition-colors ${
+                        active
+                          ? isDark
+                            ? "bg-purple-500/20 border-purple-500/60 text-purple-300"
+                            : "bg-purple-50 border-purple-300 text-purple-700"
+                          : isDark
+                          ? "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-600"
+                          : "bg-white border-black/10 text-zinc-600 hover:text-zinc-900 hover:border-zinc-400"
+                      }`}
+                      title={s.tag ? `Gemini tag: [${s.tag}]` : "No style (default)"}
+                    >
+                      <span>{s.emoji}</span>
+                      <span>{s.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {currentStyle && (
+                <p className={`text-[9px] mt-1 ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
+                  Tag applied: <span className={`font-mono ${isDark ? "text-purple-400" : "text-purple-700"}`}>
+                    [{STYLES.find(s => s.id === currentStyle)?.tag}]
+                  </span> — click Regenerate to hear it
+                </p>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Per-segment Speed slider + density/auto-fit indicator */}
         {(() => {

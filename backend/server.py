@@ -1310,6 +1310,31 @@ def _get_audio_duration(audio_path: str) -> float:
         return 0.0
 
 
+# Map per-segment "style" id (drama, movie, horror, etc.) → Gemini audio tag text.
+# Keep in sync with SegmentPropertiesPanel.jsx STYLES array.
+_SEGMENT_STYLE_TAGS = {
+    "drama":    "dramatic, intense",
+    "movie":    "cinematic, narrator",
+    "narrator": "calm, storytelling",
+    "news":     "professional, clear",
+    "excited":  "excited, energetic",
+    "sad":      "sad, somber",
+    "angry":    "angry, intense",
+    "whisper":  "whispering, quiet",
+    "romantic": "romantic, warm",
+    "horror":   "scared, tense",
+    "comedy":   "playful, laughing",
+}
+
+
+def _style_tag_for_segment(seg: dict) -> str:
+    """Return Gemini audio-tag string for a segment's delivery style, or empty string."""
+    sid = (seg or {}).get("style")
+    if not sid:
+        return ""
+    return _SEGMENT_STYLE_TAGS.get(sid, "")
+
+
 class DetectVoiceBoundariesRequest(BaseModel):
     noise_db: Optional[float] = -30.0
     min_silence_sec: Optional[float] = 0.15
@@ -1834,6 +1859,10 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             "emotion": actor.get("gemini_emotion", "neutral"),
         }
         tags = []
+        # Per-segment delivery style (drama, movie, horror, whisper, etc.) — highest priority
+        seg_style_tag = _style_tag_for_segment(seg)
+        if seg_style_tag:
+            tags.append(seg_style_tag)
         if mods["emotion"] != "neutral":
             tags.append(mods["emotion"])
         if seg_speed != 1.0:
@@ -2106,6 +2135,10 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                 mods = actor_gemini_mods_map.get(speaker, {})
                 # Build tagged text with voice mods
                 tags = []
+                # Per-segment delivery style (drama, movie, horror, etc.) overrides actor defaults
+                seg_style_tag = _style_tag_for_segment(seg)
+                if seg_style_tag:
+                    tags.append(seg_style_tag)
                 if mods.get("emotion", "neutral") != "neutral":
                     tags.append(mods["emotion"])
                 # Per-segment speed overrides actor speed

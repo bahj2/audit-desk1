@@ -797,6 +797,14 @@ const Editor = () => {
     }
   };
 
+  // Update per-segment delivery style (drama, movie, news, angry, whisper, etc.) — Gemini only.
+  const handleSegmentStyleChange = async (idx, styleId) => {
+    if (idx < 0 || idx >= segments.length) return;
+    const updated = segments.map((s, i) => (i === idx ? { ...s, style: styleId || null } : s));
+    setSegments(updated);
+    await savePatch({ segments: updated });
+  };
+
   // Update per-segment speed multiplier (0.5-2.0) from properties panel
   const handleSegmentSpeedChange = (idx, newSpeed) => {
     const clamped = Math.max(0.5, Math.min(2.0, Number(newSpeed) || 1.0));
@@ -1817,6 +1825,7 @@ const Editor = () => {
             } catch (e) { toast.error("Save failed"); }
           }}
           onSpeedChange={(newSpeed) => handleSegmentSpeedChange(selectedSegmentIdx, newSpeed)}
+          onStyleChange={(styleId) => handleSegmentStyleChange(selectedSegmentIdx, styleId)}
           onSeekToSegment={() => seekToTime(segments[selectedSegmentIdx].start || 0, true)}
           onPlayPreview={() => previewLine(selectedSegmentIdx)}
           onRegenerate={() => regenerateSegment(selectedSegmentIdx)}
