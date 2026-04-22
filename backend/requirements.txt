@@ -91,7 +91,6 @@ julius==0.2.7
 keras==3.13.2
 khmernormalizer==0.0.4
 kiwisolver==1.5.0
-klea @ git+https://github.com/seanghay/KLEA@9264283cf384f0a94948376d1c17a4cb3d4666d3
 lameenc==1.8.2
 lazy-loader==0.5
 libclang==18.1.1
