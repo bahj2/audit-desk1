@@ -331,6 +331,17 @@ const SegmentPropertiesPanel = ({
             data-testid="panel-voice-picker-btn"
           >
             <div className="flex items-center gap-2 min-w-0 flex-1">
+              {segment?.voice_override && (
+                <span
+                  data-testid="panel-voice-override-badge"
+                  className={`text-[8px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                    isDark ? "bg-indigo-500/20 text-indigo-300" : "bg-indigo-100 text-indigo-700"
+                  }`}
+                  title="This segment uses a different voice than the speaker's default"
+                >
+                  SEG
+                </span>
+              )}
               {voiceProvider === "kiri" && (
                 <span
                   data-testid="panel-voice-provider-badge"

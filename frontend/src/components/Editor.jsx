@@ -66,6 +66,8 @@ const Editor = () => {
   const [ytLoading, setYtLoading] = useState(null);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
   const [voicePickerActorId, setVoicePickerActorId] = useState(null);
+  const [voicePickerScope, setVoicePickerScope] = useState("actor"); // "actor" | "segment"
+  const [voicePickerSegmentIdx, setVoicePickerSegmentIdx] = useState(null);
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
@@ -323,11 +325,45 @@ const Editor = () => {
 
   const openVoicePicker = (actorId) => {
     setVoicePickerActorId(actorId);
+    setVoicePickerScope("actor");
+    setVoicePickerOpen(true);
+  };
+  // Open picker to change the voice of ONE segment only (leaves other segments of same speaker untouched)
+  const openVoicePickerForSegment = (segIdx) => {
+    setVoicePickerActorId(segments[segIdx]?.speaker || null);
+    setVoicePickerScope("segment");
+    setVoicePickerSegmentIdx(segIdx);
     setVoicePickerOpen(true);
   };
 
   const handleVoiceSelect = async (voiceData) => {
     setVoicePickerOpen(false);
+    // Per-SEGMENT override — write voice info onto the segment, keep actor untouched
+    if (voicePickerScope === "segment" && voicePickerSegmentIdx != null && voicePickerSegmentIdx >= 0) {
+      const idx = voicePickerSegmentIdx;
+      const override = { provider: voiceData.provider };
+      if (voiceData.provider === "edge" || voiceData.provider === "mms") override.voice = voiceData.voiceId;
+      if (voiceData.provider === "gcloud") { override.gcloud_voice = voiceData.voiceName; override.gcloud_language = voiceData.languageCode; }
+      if (voiceData.provider === "gemini") { override.gemini_voice = voiceData.voiceId; override.display = voiceData.voiceName; }
+      if (voiceData.provider === "kiri") {
+        if (voiceData.kiri_clone_id) {
+          override.kiri_clone_id = voiceData.kiri_clone_id;
+          override.kiri_clone_jwt = voiceData.kiri_clone_jwt;
+        } else {
+          override.kiri_voice = voiceData.voiceId;
+        }
+        override.display = voiceData.voiceName;
+      }
+      const updated = segments.map((s, i) => i === idx ? { ...s, voice_override: override, audio_path: null } : s);
+      setSegments(updated);
+      await savePatch({ segments: updated });
+      toast.success(`Segment ${idx + 1} → ${voiceData.voiceName}`);
+      setVoicePickerScope("actor");
+      setVoicePickerSegmentIdx(null);
+      return;
+    }
+
+    // Actor-wide change (old behavior)
     const actorId = voicePickerActorId;
     if (!actorId) return;
     if (voiceData.provider === "edge" || voiceData.provider === "mms") {
@@ -1941,11 +1977,16 @@ const Editor = () => {
           actors={actors}
           speakerLabel={actors.find(a => a.id === segments[selectedSegmentIdx].speaker)?.id || segments[selectedSegmentIdx].speaker}
           voiceLabel={(() => {
-            const a = actors.find(a => a.id === segments[selectedSegmentIdx].speaker);
+            const seg = segments[selectedSegmentIdx];
+            // Per-segment override beats actor voice
+            const ov = seg?.voice_override;
+            if (ov) {
+              return ov.display || ov.voice || ov.gcloud_voice || ov.gemini_voice || ov.kiri_voice || "Custom voice";
+            }
+            const a = actors.find(a => a.id === seg?.speaker);
             if (!a) return "Auto (default)";
-            // Determine provider robustly: explicit tts_provider wins, else infer from fields
             const provider = a.tts_provider
-              || (a.kiri_voice ? "kiri"
+              || (a.kiri_voice || a.kiri_clone_id ? "kiri"
                   : a.gemini_voice ? "gemini"
                   : a.gcloud_voice ? "gcloud"
                   : "edge");
@@ -1955,10 +1996,13 @@ const Editor = () => {
             return a.voice || "Auto (default)";
           })()}
           voiceProvider={(() => {
-            const a = actors.find(a => a.id === segments[selectedSegmentIdx].speaker);
+            const seg = segments[selectedSegmentIdx];
+            const ov = seg?.voice_override;
+            if (ov) return ov.provider;
+            const a = actors.find(a => a.id === seg?.speaker);
             if (!a) return "edge";
             return a.tts_provider
-              || (a.kiri_voice ? "kiri"
+              || (a.kiri_voice || a.kiri_clone_id ? "kiri"
                   : a.gemini_voice ? "gemini"
                   : a.gcloud_voice ? "gcloud"
                   : "edge");
@@ -2008,8 +2052,7 @@ const Editor = () => {
             }
           }}
           onOpenVoicePicker={() => {
-            setVoicePickerActorId(segments[selectedSegmentIdx].speaker || "");
-            setVoicePickerOpen(true);
+            openVoicePickerForSegment(selectedSegmentIdx);
           }}
           previewPlaying={previewingIdx === selectedSegmentIdx}
           regenerating={regenIdx === selectedSegmentIdx}

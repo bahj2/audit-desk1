@@ -1994,6 +1994,31 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     if actor:
         seg_gender = actor.get("gender", seg_gender)
 
+    # Per-segment voice override beats the actor's voice. Build a synthetic "virtual_actor"
+    # from the override so the downstream provider branches work unchanged.
+    override = seg.get("voice_override")
+    if override and isinstance(override, dict):
+        vp = override.get("provider", "edge")
+        virtual = dict(actor) if actor else {"id": speaker}
+        virtual["tts_provider"] = vp
+        # clear all provider-specific fields then set just the override
+        for k in ("voice", "gcloud_voice", "gcloud_language", "gemini_voice", "kiri_voice", "kiri_clone_id", "kiri_clone_jwt"):
+            virtual[k] = None
+        if vp == "edge":
+            virtual["voice"] = override.get("voice")
+        elif vp == "gcloud":
+            virtual["gcloud_voice"] = override.get("gcloud_voice")
+            virtual["gcloud_language"] = override.get("gcloud_language")
+        elif vp == "gemini":
+            virtual["gemini_voice"] = override.get("gemini_voice")
+        elif vp == "kiri":
+            if override.get("kiri_clone_id"):
+                virtual["kiri_clone_id"] = override.get("kiri_clone_id")
+                virtual["kiri_clone_jwt"] = override.get("kiri_clone_jwt")
+            else:
+                virtual["kiri_voice"] = override.get("kiri_voice")
+        actor = virtual
+
     # Infer provider robustly: explicit tts_provider wins, else presence of fields
     if actor:
         _p = actor.get("tts_provider")
@@ -2323,11 +2348,36 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             seg_duration_ms = int((seg.get("end", 0) - seg.get("start", 0)) * 1000)
             seg_speed = float(seg.get("speed", "1.0"))
 
+            # Per-segment override beats actor voice. Build locals that the branches below use.
+            ov = seg.get("voice_override")
+            ov_clone_id = None
+            ov_clone_jwt = None
+            ov_kiri_voice = None
+            ov_gemini_voice = None
+            ov_gcloud_voice = None
+            ov_gcloud_lang = None
+            ov_edge_voice = None
+            if isinstance(ov, dict):
+                provider = ov.get("provider", provider)
+                if provider == "kiri":
+                    if ov.get("kiri_clone_id"):
+                        ov_clone_id = ov.get("kiri_clone_id")
+                        ov_clone_jwt = ov.get("kiri_clone_jwt")
+                    else:
+                        ov_kiri_voice = ov.get("kiri_voice")
+                elif provider == "gemini":
+                    ov_gemini_voice = ov.get("gemini_voice")
+                elif provider == "gcloud":
+                    ov_gcloud_voice = ov.get("gcloud_voice")
+                    ov_gcloud_lang = ov.get("gcloud_language")
+                elif provider == "edge":
+                    ov_edge_voice = ov.get("voice")
+
             # Kiri TTS (Khmer-native provider — tried FIRST for kiri-assigned actors)
             if provider == "kiri":
                 actor_obj = next((a for a in actors if a.get("id") == speaker), {})
-                clone_id = actor_obj.get("kiri_clone_id")
-                clone_jwt = actor_obj.get("kiri_clone_jwt")
+                clone_id = ov_clone_id or actor_obj.get("kiri_clone_id")
+                clone_jwt = ov_clone_jwt or actor_obj.get("kiri_clone_jwt")
                 if clone_id and clone_jwt:
                     # Voice CLONE path (uses OAuth JWT)
                     for attempt in range(2):
@@ -2353,7 +2403,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                         try:
                             audio_bytes = await synthesize_kiri_tts(
                                 text=seg["translated"],
-                                voice_name=actor_kiri_voice_map[speaker],
+                                voice_name=ov_kiri_voice or actor_kiri_voice_map.get(speaker),
                             )
                             audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
                             audio_seg = normalize_tts_loudness(audio_seg)
@@ -2367,9 +2417,9 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     logger.error("Kiri TTS failed, falling back to Edge TTS")
 
             # Google Cloud TTS
-            if provider == "gcloud" and GOOGLE_CLOUD_TTS_API_KEY and speaker in actor_gcloud_voice_map:
-                gcloud_voice = actor_gcloud_voice_map[speaker]
-                gcloud_lang = actor_gcloud_lang_map.get(speaker, target_lang)
+            if provider == "gcloud" and GOOGLE_CLOUD_TTS_API_KEY and (ov_gcloud_voice or speaker in actor_gcloud_voice_map):
+                gcloud_voice = ov_gcloud_voice or actor_gcloud_voice_map[speaker]
+                gcloud_lang = ov_gcloud_lang or actor_gcloud_lang_map.get(speaker, target_lang)
                 for attempt in range(3):
                     try:
                         audio_bytes = await synthesize_gcloud_tts(
@@ -2389,8 +2439,8 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                 logger.error(f"Google TTS failed after 3 attempts, falling back to Edge TTS")
 
             # Gemini TTS
-            if provider == "gemini" and GEMINI_TTS_API_KEY and speaker in actor_gemini_voice_map and not gemini_quota_exhausted:
-                gemini_voice = actor_gemini_voice_map[speaker]
+            if provider == "gemini" and GEMINI_TTS_API_KEY and (ov_gemini_voice or speaker in actor_gemini_voice_map) and not gemini_quota_exhausted:
+                gemini_voice = ov_gemini_voice or actor_gemini_voice_map[speaker]
                 mods = actor_gemini_mods_map.get(speaker, {})
                 # Build tagged text with voice mods
                 tags = []
@@ -2457,8 +2507,8 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                         except: pass
                     voice_id = None  # Reset so Edge TTS uses default voice
             
-            # Edge TTS
-            edge_voice = get_edge_voice(target_lang, seg_gender, voice_id)
+            # Edge TTS — segment override wins, else actor gender-based default
+            edge_voice = ov_edge_voice or get_edge_voice(target_lang, seg_gender, voice_id)
             tts_path = os.path.join(tempfile.gettempdir(), f"tts_{uuid.uuid4().hex}.mp3")
             edge_rate = int((seg_speed - 1.0) * 100) + speed
             for attempt in range(3):
