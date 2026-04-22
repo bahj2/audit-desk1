@@ -42,6 +42,7 @@ const Editor = () => {
   const [bgVolume, setBgVolume] = useState(100);
   const [voiceVolume, setVoiceVolume] = useState(100);
   const [voiceDuck, setVoiceDuck] = useState(true);
+  const [studioPolish, setStudioPolish] = useState(true);
   const [extractingBg, setExtractingBg] = useState(false);
   const [bgAudioUrl, setBgAudioUrl] = useState(null);
   const [ttsSpeed, setTtsSpeed] = useState(2);
@@ -203,7 +204,7 @@ const Editor = () => {
     setProcessingMsg("Generating voices...");
     startProgressPoll();
     try {
-      const r = await axios.post(`${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
+      const r = await axios.post(`${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}&studio_polish=${studioPolish}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
       if (r.data.status === "processing") {
         // Long video - background processing, poll until done
         toast.info(r.data.message || "Processing in background...");
@@ -1288,6 +1289,37 @@ const Editor = () => {
                 </div>
               </label>
             )}
+
+            {/* Studio Polish — professional mastering pass on final dubbed audio */}
+            <label
+              htmlFor="studio-polish-toggle"
+              className={`flex items-start gap-2 cursor-pointer p-2 rounded-sm border transition-colors ${
+                studioPolish
+                  ? (d ? 'bg-purple-500/10 border-purple-500/40' : 'bg-purple-50 border-purple-200')
+                  : (d ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-black/10')
+              }`}
+              data-testid="studio-polish-row"
+            >
+              <input
+                id="studio-polish-toggle"
+                type="checkbox"
+                checked={studioPolish}
+                onChange={(e) => setStudioPolish(e.target.checked)}
+                data-testid="studio-polish-toggle"
+                className="w-3.5 h-3.5 mt-0.5 rounded border-black/10 text-purple-500 focus:ring-purple-500/30 shrink-0"
+              />
+              <div className="flex-1 min-w-0">
+                <div className={`text-[11px] font-semibold flex items-center gap-1 ${studioPolish ? (d?'text-purple-300':'text-purple-700') : (d?'text-zinc-300':'text-zinc-700')}`}>
+                  <span>🎙️</span>
+                  <span>Studio polish {studioPolish ? 'ON' : 'OFF'}</span>
+                </div>
+                <p className={`text-[9px] mt-0.5 ${d?'text-zinc-500':'text-zinc-500'}`}>
+                  {studioPolish
+                    ? 'Pro mastering chain: EQ + compression + limiter — voice sounds broadcast-quality'
+                    : 'Raw audio output (no mastering)'}
+                </p>
+              </div>
+            </label>
 
             {segments.some(s => s.translated || s.custom_audio) && (
               <button onClick={generateAudio} disabled={!!processingMsg} data-testid="generate-audio-btn"

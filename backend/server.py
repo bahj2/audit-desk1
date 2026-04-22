@@ -763,6 +763,9 @@ _VOICE_EFFECTS = {
     "reverb":    "aecho=0.8:0.9:400|800|1600:0.6|0.3|0.15",
     "robot":     "asetrate=24000*1.02,aresample=24000,atempo=0.98,tremolo=f=8:d=0.9,vibrato=f=5:d=0.3",
     "ghost":     "aecho=0.5:0.7:500|1000:0.5|0.3,chorus=0.5:0.9:50|60|65:0.4|0.32|0.3:0.25|0.4|0.3:2|2.3|1.3",
+    # Studio mastering chain — professional voice polish (EQ + compression + presence)
+    # Uses: rumble cutoff, hiss cutoff, mud cut, presence boost, gentle compression, safety limiter
+    "studio":    "highpass=f=80,lowpass=f=12000,equalizer=f=200:t=q:w=1:g=-2,equalizer=f=3500:t=q:w=1:g=3,acompressor=threshold=-18dB:ratio=3:attack=5:release=100,alimiter=limit=0.95",
 
     # Characters (pitch-shift while preserving rough duration via atempo)
     "baby":      "asetrate=24000*1.35,aresample=24000,atempo=1/1.35",
@@ -2145,7 +2148,7 @@ async def get_bg_audio(project_id: str, authorization: str = Header(None)):
 
 
 @api_router.post("/projects/{project_id}/generate-audio-segments")
-async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_volume: int = Query(0), voice_volume: int = Query(100), voice_duck: bool = Query(True), authorization: str = Header(None)):
+async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_volume: int = Query(0), voice_volume: int = Query(100), voice_duck: bool = Query(True), studio_polish: bool = Query(False), authorization: str = Header(None)):
     import time
     import io
     from pydub import AudioSegment
@@ -2160,15 +2163,15 @@ async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_vol
 
     # Run in background if: many segments OR Demucs needed (bg_volume > 0 adds ~2min)
     if len(segments) > 100 or (bg_volume > 0 and project.get("file_type") == "video"):
-        asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck))
+        asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish))
         return {"status": "processing", "message": f"Generating audio for {len(segments)} segments in background. Check progress bar."}
 
-    return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck)
+    return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish)
 
-async def _generate_audio_background(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True):
+async def _generate_audio_background(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True, studio_polish=False):
     """Background audio generation for long videos or when Demucs is needed."""
     try:
-        await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck)
+        await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish)
         queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}
     except Exception as e:
         logger.error(f"Background audio generation failed: {e}")
@@ -2178,7 +2181,7 @@ async def _generate_audio_background(project_id, project, segments, speed, user,
             {"$set": {"status": "error", "updated_at": datetime.now(timezone.utc).isoformat()}}
         )
 
-async def _generate_audio_sync(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True):
+async def _generate_audio_sync(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True, studio_polish=False):
     import io
     from pydub import AudioSegment
     import edge_tts
@@ -2453,6 +2456,17 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     logger.info("Background music mixed successfully")
             except Exception as e:
                 logger.warning(f"Background audio extraction/mixing failed, continuing without: {e}")
+
+        # Studio polish — final mastering pass on the combined audio.
+        # Applies gentle noise reduction, EQ (mud cut + presence boost), glue compression,
+        # and a safety limiter — the same chain a professional dubbing studio would use.
+        if studio_polish:
+            try:
+                logger.info("Applying studio polish mastering chain...")
+                combined = apply_voice_effect(combined, "studio")
+                logger.info("Studio polish applied")
+            except Exception as e:
+                logger.warning(f"Studio polish failed (continuing without): {e}")
 
         # Export as MP3 for long videos (WAV would be too large)
         output = io.BytesIO()

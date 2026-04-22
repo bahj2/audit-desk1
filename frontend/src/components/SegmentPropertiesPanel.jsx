@@ -375,6 +375,7 @@ const SegmentPropertiesPanel = ({
           const EFFECTS = [
             { id: "",           label: "Original",   emoji: "🔘", group: "" },
             // Voice filters
+            { id: "studio",     label: "Studio",     emoji: "🎙️", group: "filter" },
             { id: "telephone",  label: "Telephone",  emoji: "📞", group: "filter" },
             { id: "radio",      label: "Radio",      emoji: "📻", group: "filter" },
             { id: "underwater", label: "Underwater", emoji: "🌊", group: "filter" },
