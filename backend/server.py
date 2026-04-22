@@ -2764,36 +2764,38 @@ async def synthesize_gcloud_tts(text: str, voice_name: str, language_code: str, 
 # ===== Gemini TTS Integration =====
 
 GEMINI_TTS_VOICES = [
-    {"name": "Aoede", "gender": "FEMALE", "style": "Bright"},
+    # Official 30 prebuilt voices from Gemini 3.1 Flash TTS (April 2026 release)
+    # Source: https://ai.google.dev/gemini-api/docs/speech-generation
+    {"name": "Achernar", "gender": "FEMALE", "style": "Soft"},
+    {"name": "Achird", "gender": "MALE", "style": "Friendly"},
+    {"name": "Algenib", "gender": "MALE", "style": "Gravelly"},
+    {"name": "Algieba", "gender": "MALE", "style": "Smooth"},
+    {"name": "Alnilam", "gender": "MALE", "style": "Firm"},
+    {"name": "Aoede", "gender": "FEMALE", "style": "Breezy"},
+    {"name": "Autonoe", "gender": "FEMALE", "style": "Bright"},
+    {"name": "Callirrhoe", "gender": "FEMALE", "style": "Easy-going"},
     {"name": "Charon", "gender": "MALE", "style": "Informative"},
+    {"name": "Despina", "gender": "FEMALE", "style": "Smooth"},
+    {"name": "Enceladus", "gender": "MALE", "style": "Breathy"},
+    {"name": "Erinome", "gender": "FEMALE", "style": "Clear"},
     {"name": "Fenrir", "gender": "MALE", "style": "Excitable"},
+    {"name": "Gacrux", "gender": "MALE", "style": "Mature"},
+    {"name": "Iapetus", "gender": "MALE", "style": "Clear"},
     {"name": "Kore", "gender": "FEMALE", "style": "Firm"},
-    {"name": "Puck", "gender": "MALE", "style": "Upbeat"},
+    {"name": "Laomedeia", "gender": "FEMALE", "style": "Upbeat"},
     {"name": "Leda", "gender": "FEMALE", "style": "Youthful"},
     {"name": "Orus", "gender": "MALE", "style": "Firm"},
-    {"name": "Zephyr", "gender": "MALE", "style": "Breeze"},
-    {"name": "Achernar", "gender": "FEMALE", "style": "Soft"},
-    {"name": "Gacrux", "gender": "MALE", "style": "Mature"},
     {"name": "Pulcherrima", "gender": "FEMALE", "style": "Forward"},
-    {"name": "Vindemiatrix", "gender": "FEMALE", "style": "Gentle"},
+    {"name": "Puck", "gender": "MALE", "style": "Upbeat"},
+    {"name": "Rasalgethi", "gender": "MALE", "style": "Informative"},
     {"name": "Sadachbia", "gender": "MALE", "style": "Lively"},
     {"name": "Sadaltager", "gender": "MALE", "style": "Knowledgeable"},
-    {"name": "Sulafat", "gender": "FEMALE", "style": "Warm"},
-    {"name": "Achird", "gender": "MALE", "style": "Friendly"},
-    {"name": "Zubenelgenubi", "gender": "MALE", "style": "Casual"},
     {"name": "Schedar", "gender": "FEMALE", "style": "Even"},
-    {"name": "Callirrhoe", "gender": "FEMALE", "style": "Easy-going"},
-    {"name": "Despina", "gender": "FEMALE", "style": "Smooth"},
-    {"name": "Erinome", "gender": "FEMALE", "style": "Clear"},
-    {"name": "Algenib", "gender": "MALE", "style": "Gravelly"},
-    {"name": "Rasalgethi", "gender": "MALE", "style": "Informative"},
+    {"name": "Sulafat", "gender": "FEMALE", "style": "Warm"},
     {"name": "Umbriel", "gender": "MALE", "style": "Easy-going"},
-    {"name": "Alnilam", "gender": "MALE", "style": "Firm"},
-    {"name": "Algieba", "gender": "MALE", "style": "Smooth"},
-    {"name": "Dione", "gender": "FEMALE", "style": "Confident"},
-    {"name": "Elara", "gender": "FEMALE", "style": "Soft"},
-    {"name": "Isonoe", "gender": "FEMALE", "style": "Hypnotic"},
-    {"name": "Autonoe", "gender": "FEMALE", "style": "Bright"},
+    {"name": "Vindemiatrix", "gender": "FEMALE", "style": "Gentle"},
+    {"name": "Zephyr", "gender": "MALE", "style": "Bright"},
+    {"name": "Zubenelgenubi", "gender": "MALE", "style": "Casual"},
 ]
 
 @api_router.get("/gemini-voices")
@@ -2803,8 +2805,14 @@ async def list_gemini_voices():
         raise HTTPException(status_code=400, detail="Gemini TTS not configured")
     return {"voices": GEMINI_TTS_VOICES, "total": len(GEMINI_TTS_VOICES)}
 
+
+class GeminiTTSRequest(BaseModel):
+    text: str
+    voice_name: str = "Kore"
+
+
 @api_router.post("/gemini-tts-preview")
-async def preview_gemini_tts(req: GCloudTTSRequest):
+async def preview_gemini_tts(req: GeminiTTSRequest):
     """Preview a Gemini TTS voice (returns WAV audio)."""
     if not GEMINI_TTS_API_KEY:
         raise HTTPException(status_code=400, detail="Gemini TTS not configured")
