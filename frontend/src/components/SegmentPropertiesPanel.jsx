@@ -635,17 +635,24 @@ const SegmentPropertiesPanel = ({
             onClick={onRegenerate}
             disabled={regenerating}
             className={`px-2 py-2 rounded-sm border text-xs font-medium transition-colors flex items-center justify-center gap-1.5 ${
-              isDark
-                ? "bg-cyan-500/10 border-cyan-500/40 hover:bg-cyan-500/20 text-cyan-400"
-                : "bg-cyan-50 border-cyan-200 hover:bg-cyan-100 text-cyan-700"
+              segment.audio_path
+                ? (isDark
+                    ? "bg-emerald-500/10 border-emerald-500/40 hover:bg-emerald-500/20 text-emerald-400"
+                    : "bg-emerald-50 border-emerald-300 hover:bg-emerald-100 text-emerald-700")
+                : (isDark
+                    ? "bg-cyan-500/10 border-cyan-500/40 hover:bg-cyan-500/20 text-cyan-400"
+                    : "bg-cyan-50 border-cyan-200 hover:bg-cyan-100 text-cyan-700")
             } disabled:opacity-50`}
             data-testid="panel-regenerate-btn"
+            title={segment.audio_path
+              ? "Audio is saved for this segment — will be used in final video. Click to regenerate with current voice."
+              : "Generate audio for this segment with current voice + style"}
           >
             <ArrowClockwise
               className={`w-3.5 h-3.5 ${regenerating ? "animate-spin" : ""}`}
               weight="bold"
             />
-            {regenerating ? "…" : "Regenerate"}
+            {regenerating ? "…" : segment.audio_path ? "Saved ✓ Redo" : "Regenerate"}
           </button>
 
           <button
@@ -671,6 +678,33 @@ const SegmentPropertiesPanel = ({
               e.target.value = "";
             }}
           />
+
+          {/* Persistence status banner — tells user whether this segment's audio
+              will be preserved when they click "Generate Khmer Audio" at the top. */}
+          {(segment.audio_path || segment.custom_audio) ? (
+            <div
+              className={`mt-2 text-[10px] px-2 py-1.5 rounded-sm border flex items-start gap-1.5 ${
+                isDark ? "bg-emerald-500/5 border-emerald-500/30 text-emerald-400" : "bg-emerald-50 border-emerald-200 text-emerald-700"
+              }`}
+              data-testid="panel-locked-banner"
+            >
+              <span className="font-bold">✓</span>
+              <span>
+                {segment.custom_audio
+                  ? "Custom voice uploaded. It WILL be used in the final video."
+                  : "Regenerated audio saved. It WILL be used in the final video — Generate Khmer Audio won't overwrite it."}
+              </span>
+            </div>
+          ) : (
+            <div
+              className={`mt-2 text-[10px] px-2 py-1.5 rounded-sm border flex items-start gap-1.5 ${
+                isDark ? "bg-zinc-900 border-zinc-800 text-zinc-500" : "bg-zinc-50 border-zinc-200 text-zinc-500"
+              }`}
+            >
+              <span>ⓘ</span>
+              <span>No audio saved yet. Click Regenerate to generate + save with current voice.</span>
+            </div>
+          )}
         </div>
 
         {/* Timeline tools */}

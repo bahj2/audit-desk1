@@ -472,8 +472,9 @@ def separate_custom_and_tts_segments(segments: list, actor_voice_map: dict) -> t
     custom_pairs = []
     tts_segments = []
     for seg in segments:
-        if not seg.get("translated") and not seg.get("custom_audio"):
+        if not seg.get("translated") and not seg.get("custom_audio") and not seg.get("audio_path"):
             continue
+        # 1) Explicit custom_audio (user-uploaded or recorded)
         custom_audio_path = seg.get("custom_audio") or actor_voice_map.get(seg.get("speaker", ""))
         if custom_audio_path:
             try:
@@ -488,6 +489,29 @@ def separate_custom_and_tts_segments(segments: list, actor_voice_map: dict) -> t
                 continue
             except Exception as e:
                 logger.warning(f"Custom audio load failed: {e}, falling back to TTS")
+
+        # 2) Reuse cached per-segment audio from user's "Regenerate" click.
+        # This is critical: if user picked Gemini and regenerated a segment successfully
+        # (even if Gemini quota is now exhausted), we must keep using that Gemini audio
+        # in the final video instead of falling back to Edge.
+        cached = seg.get("audio_path")
+        if cached:
+            try:
+                import os as _os
+                cache_path = _os.path.join(str(LOCAL_STORAGE_DIR), cached) if not _os.path.isabs(cached) else cached
+                if _os.path.exists(cache_path):
+                    # Detect format
+                    ext = cached.split(".")[-1].lower() if "." in cached else "mp3"
+                    audio_seg = AudioSegment.from_file(cache_path, format=ext)
+                    seg_duration_ms = int((seg.get("end", 0) - seg.get("start", 0)) * 1000)
+                    if seg_duration_ms > 0:
+                        audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
+                    logger.info(f"Reusing cached Regenerate audio for seg {seg.get('id') or seg.get('start')}: {cached}")
+                    custom_pairs.append((seg, audio_seg))
+                    continue
+            except Exception as e:
+                logger.warning(f"Cached audio_path {cached} load failed: {e}, falling back to fresh TTS")
+
         if not seg.get("translated"):
             continue
         tts_segments.append(seg)
