@@ -43,6 +43,7 @@ const SegmentPropertiesPanel = ({
   onTextSave,
   onSpeedChange,
   onStyleChange,
+  onEffectChange,
   onSeekToSegment,
   onPlayPreview,
   onRegenerate,
@@ -368,6 +369,79 @@ const SegmentPropertiesPanel = ({
             </div>
           )}
         </div>
+
+        {/* Per-segment Voice Filter / Character (telephone, robot, teenager, giant, etc.) */}
+        {(() => {
+          const EFFECTS = [
+            { id: "",           label: "Original",   emoji: "🔘", group: "" },
+            // Voice filters
+            { id: "telephone",  label: "Telephone",  emoji: "📞", group: "filter" },
+            { id: "radio",      label: "Radio",      emoji: "📻", group: "filter" },
+            { id: "underwater", label: "Underwater", emoji: "🌊", group: "filter" },
+            { id: "mic_echo",   label: "Mic Echo",   emoji: "🎤", group: "filter" },
+            { id: "reverb",     label: "Reverb",     emoji: "🏛️", group: "filter" },
+            { id: "robot",      label: "Robot",      emoji: "🤖", group: "filter" },
+            { id: "ghost",      label: "Ghost",      emoji: "👻", group: "filter" },
+            // Voice characters
+            { id: "baby",       label: "Baby",       emoji: "👶", group: "char" },
+            { id: "teenager",   label: "Teenager",   emoji: "🧒", group: "char" },
+            { id: "elder",      label: "Elder",      emoji: "👴", group: "char" },
+            { id: "giant",      label: "Giant",      emoji: "👹", group: "char" },
+          ];
+          const currentEffect = String(segment.effect || "");
+          return (
+            <div
+              className={`pt-3 border-t ${isDark ? "border-zinc-800" : "border-black/10"}`}
+              data-testid="panel-effect-section"
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  className={`text-[10px] uppercase tracking-wider font-semibold ${
+                    isDark ? "text-zinc-400" : "text-zinc-500"
+                  }`}
+                >
+                  Voice filter / character
+                </label>
+                <span className={`text-[9px] ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
+                  All voices
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {EFFECTS.map((f) => {
+                  const active = currentEffect === f.id;
+                  const isChar = f.group === "char";
+                  return (
+                    <button
+                      key={f.id || "orig"}
+                      type="button"
+                      onClick={() => onEffectChange && onEffectChange(f.id)}
+                      data-testid={`panel-effect-${f.id || "original"}`}
+                      className={`px-2 py-1 rounded-sm border text-[10px] font-medium flex items-center gap-1 transition-colors ${
+                        active
+                          ? isChar
+                            ? isDark
+                              ? "bg-pink-500/20 border-pink-500/60 text-pink-300"
+                              : "bg-pink-50 border-pink-300 text-pink-700"
+                            : isDark
+                              ? "bg-cyan-500/20 border-cyan-500/60 text-cyan-300"
+                              : "bg-cyan-50 border-cyan-300 text-cyan-700"
+                          : isDark
+                          ? "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-600"
+                          : "bg-white border-black/10 text-zinc-600 hover:text-zinc-900 hover:border-zinc-400"
+                      }`}
+                    >
+                      <span>{f.emoji}</span>
+                      <span>{f.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className={`text-[9px] mt-1 ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
+                Filters change tone · Characters change voice (pitch-shift). Click Regenerate to hear.
+              </p>
+            </div>
+          );
+        })()}
 
         {/* Per-segment Delivery Style — makes voice sound like movie / drama / horror etc. (Gemini only) */}
         {(() => {

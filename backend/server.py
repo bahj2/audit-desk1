@@ -719,8 +719,69 @@ def mix_with_background(dubbed_audio: 'AudioSegment', bg_audio_bytes: bytes, bg_
         return dubbed_audio
 
 
+# ======================================================================
+# Voice filters / characters — ffmpeg-afilter chains applied per segment.
+# Applied AFTER TTS synthesis, BEFORE fit_audio_to_duration.
+# ======================================================================
+#
+# Keep ids in sync with SegmentPropertiesPanel.jsx EFFECTS array.
+#
+# Each entry: id → ffmpeg -af "…" chain.
+#   - "asetrate" trick is used for pitch-shift characters (baby/teen/elder/giant).
+#   - Character effects also need to restore sample rate after asetrate so duration
+#     stays (mostly) preserved: chain asetrate=SR*X,aresample=SR,atempo=1/X.
+_VOICE_EFFECTS = {
+    # Filters (change tone without pitch change)
+    "telephone": "highpass=f=300,lowpass=f=3400,acompressor=threshold=-20dB:ratio=4",
+    "radio":     "highpass=f=200,lowpass=f=4000,acompressor=threshold=-18dB:ratio=6,vibrato=f=3:d=0.3",
+    "underwater":"lowpass=f=800,volume=1.4",
+    "mic_echo":  "aecho=0.7:0.7:60|120:0.4|0.25",
+    "reverb":    "aecho=0.8:0.9:400|800|1600:0.6|0.3|0.15",
+    "robot":     "asetrate=24000*1.02,aresample=24000,atempo=0.98,tremolo=f=8:d=0.9,vibrato=f=5:d=0.3",
+    "ghost":     "aecho=0.5:0.7:500|1000:0.5|0.3,chorus=0.5:0.9:50|60|65:0.4|0.32|0.3:0.25|0.4|0.3:2|2.3|1.3",
+
+    # Characters (pitch-shift while preserving rough duration via atempo)
+    "baby":      "asetrate=24000*1.35,aresample=24000,atempo=1/1.35",
+    "teenager":  "asetrate=24000*1.12,aresample=24000,atempo=1/1.12",
+    "elder":     "asetrate=24000*0.9,aresample=24000,atempo=1/0.9,vibrato=f=4:d=0.2",
+    "giant":     "asetrate=24000*0.75,aresample=24000,atempo=1/0.75,acompressor=threshold=-15dB:ratio=5",
+}
+
+
+def apply_voice_effect(audio_seg: 'AudioSegment', effect_id: str) -> 'AudioSegment':
+    """Apply a voice filter/character to an AudioSegment via ffmpeg -af.
+
+    Returns the input unchanged if effect_id is empty/unknown or ffmpeg fails."""
+    from pydub import AudioSegment as AS
+    if not effect_id or effect_id == "original":
+        return audio_seg
+    chain = _VOICE_EFFECTS.get(effect_id)
+    if not chain:
+        return audio_seg
+    # Normalize the asetrate base sample rate to match input
+    sr = audio_seg.frame_rate or 24000
+    chain = chain.replace("24000", str(sr))
+    try:
+        import tempfile as _t
+        in_f = _t.NamedTemporaryFile(suffix=".wav", delete=False)
+        out_f = _t.NamedTemporaryFile(suffix=".wav", delete=False)
+        in_f.close(); out_f.close()
+        audio_seg.export(in_f.name, format="wav")
+        cmd = ["ffmpeg", "-y", "-i", in_f.name, "-af", chain, "-ar", str(sr), "-ac", "1", out_f.name]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0:
+            logger.warning(f"voice-effect {effect_id} ffmpeg failed: {proc.stderr[:200]}")
+            os.unlink(in_f.name); os.unlink(out_f.name)
+            return audio_seg
+        out = AS.from_file(out_f.name, format="wav")
+        os.unlink(in_f.name); os.unlink(out_f.name)
+        return out
+    except Exception as e:
+        logger.warning(f"apply_voice_effect({effect_id}) failed: {e}")
+        return audio_seg
+
+
 def fit_audio_to_duration(audio, target_duration_ms: int):
-    """Speed up audio to fit within target duration using FFmpeg atempo (fast)."""
     if target_duration_ms <= 0 or len(audio) <= target_duration_ms:
         return audio
     speed_factor = len(audio) / target_duration_ms
@@ -1928,6 +1989,11 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     if seg_duration_ms > 0 and not raw:
         audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
 
+    # Apply voice filter/character effect (telephone, robot, teenager, giant, etc.)
+    seg_effect = str(seg.get("effect") or "").strip()
+    if seg_effect and seg_effect != "original":
+        audio_seg = apply_voice_effect(audio_seg, seg_effect)
+
     # Export and return as audio file
     buf = io.BytesIO()
     audio_seg.export(buf, format="mp3")
@@ -2278,6 +2344,15 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
 
         if not segment_audio_pairs:
             raise Exception("No audio generated")
+
+        # Apply per-segment voice filter/character effects (telephone, robot, teen, giant, etc.)
+        effected_pairs = []
+        for seg, audio_seg in segment_audio_pairs:
+            eff = str(seg.get("effect") or "").strip()
+            if eff and eff != "original":
+                audio_seg = apply_voice_effect(audio_seg, eff)
+            effected_pairs.append((seg, audio_seg))
+        segment_audio_pairs = effected_pairs
 
         combined = mix_audio_timeline(segment_audio_pairs, segments, total_duration_ms, has_timestamps)
 

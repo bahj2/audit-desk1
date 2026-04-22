@@ -807,6 +807,14 @@ const Editor = () => {
     await savePatch({ segments: updated });
   };
 
+  // Update per-segment voice filter/character (telephone, robot, teen, giant, etc.)
+  const handleSegmentEffectChange = async (idx, effectId) => {
+    if (idx < 0 || idx >= segments.length) return;
+    const updated = segments.map((s, i) => (i === idx ? { ...s, effect: effectId || null } : s));
+    setSegments(updated);
+    await savePatch({ segments: updated });
+  };
+
   // Update per-segment speed multiplier (0.5-2.0) from properties panel
   const handleSegmentSpeedChange = (idx, newSpeed) => {
     const clamped = Math.max(0.5, Math.min(2.0, Number(newSpeed) || 1.0));
@@ -1891,6 +1899,7 @@ const Editor = () => {
           }}
           onSpeedChange={(newSpeed) => handleSegmentSpeedChange(selectedSegmentIdx, newSpeed)}
           onStyleChange={(styleId) => handleSegmentStyleChange(selectedSegmentIdx, styleId)}
+          onEffectChange={(effectId) => handleSegmentEffectChange(selectedSegmentIdx, effectId)}
           onSeekToSegment={() => seekToTime(segments[selectedSegmentIdx].start || 0, true)}
           onPlayPreview={() => previewLine(selectedSegmentIdx)}
           onRegenerate={() => regenerateSegment(selectedSegmentIdx)}
