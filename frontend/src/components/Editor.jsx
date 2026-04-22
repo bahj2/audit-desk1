@@ -605,6 +605,52 @@ const Editor = () => {
     }
   };
 
+  // Snap all segments to the nearest voice-active region in the original audio (ffmpeg silencedetect)
+  const [snapping, setSnapping] = useState(false);
+  const snapSegmentsToVoice = async () => {
+    if (!segments.length) { toast.error("No segments yet — detect speakers first"); return; }
+    setSnapping(true);
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/snap-to-voice`,
+        { max_snap_sec: 0.6 },
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 120000 }
+      );
+      if (r.data.segments) setSegments(r.data.segments);
+      toast.success(`Snapped ${r.data.snapped_count || 0} / ${r.data.total || segments.length} segments to voice`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Snap-to-voice failed");
+    } finally {
+      setSnapping(false);
+    }
+  };
+
+  // Update per-segment speed multiplier (0.5-2.0) from properties panel
+  const handleSegmentSpeedChange = (idx, newSpeed) => {
+    const clamped = Math.max(0.5, Math.min(2.0, Number(newSpeed) || 1.0));
+    setSegments((prev) => prev.map((s, i) => (i === idx ? { ...s, speed: clamped } : s)));
+    // Debounced save — use a ref-based timer
+    if (speedSaveTimerRef.current) clearTimeout(speedSaveTimerRef.current);
+    speedSaveTimerRef.current = setTimeout(async () => {
+      try {
+        const updated = segments.map((s, i) => (i === idx ? { ...s, speed: clamped } : s));
+        await axios.patch(
+          `${API}/projects/${projectId}`,
+          { segments: updated },
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+      } catch (err) { /* silent */ }
+    }, 600);
+  };
+  const speedSaveTimerRef = useRef(null);
+
+  // Drop custom audio onto a waveform segment → uploads and attaches
+  const handleDropAudioOnSegment = async (idx, file) => {
+    if (idx < 0 || idx >= segments.length || !file) return;
+    toast.info(`Uploading audio for segment ${idx + 1}…`);
+    await uploadCustomForSegment(idx, file);
+  };
+
   const autoProcess = async () => {
     setProcessingMsg("Auto-processing: Detect → Translate → Audio...");
     startProgressPoll();
@@ -877,9 +923,10 @@ const Editor = () => {
                       onSeek={(t) => seekToTime(t, false)}
                       onSegmentClick={(idx) => { setSelectedSegmentIdx(idx); seekToTime(segments[idx].start || 0, true); }}
                       onSegmentResize={handleSegmentResize}
+                      onDropAudio={handleDropAudioOnSegment}
                       isDark={d}
                     />
-                    <div className="mt-2 flex items-center gap-1.5">
+                    <div className="mt-2 flex items-center gap-1.5 flex-wrap">
                       <button
                         onClick={splitSegmentAtPlayhead}
                         disabled={activeSegmentIdx < 0}
@@ -890,11 +937,24 @@ const Editor = () => {
                         <Scissors className="w-3 h-3" weight="bold" />
                         Split at playhead
                       </button>
+                      <button
+                        onClick={snapSegmentsToVoice}
+                        disabled={snapping || segments.length === 0}
+                        data-testid="snap-to-voice-btn"
+                        className={`px-2.5 py-1.5 rounded-sm text-[11px] font-medium transition-all flex items-center gap-1.5 ${d?'bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/40':'bg-cyan-50 hover:bg-cyan-100 text-cyan-700 border border-cyan-200'} disabled:opacity-40`}
+                        title="Snap each segment's start/end to where the original voice actually speaks (uses ffmpeg silence detection)"
+                      >
+                        <Waveform className={`w-3 h-3 ${snapping ? 'animate-pulse' : ''}`} weight="bold" />
+                        {snapping ? "Snapping…" : "Snap to voice"}
+                      </button>
                       {activeSegmentIdx >= 0 && (
                         <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>
                           → Segment {activeSegmentIdx + 1} active
                         </span>
                       )}
+                      <span className={`text-[10px] ml-auto ${d?'text-zinc-500':'text-zinc-400'}`}>
+                        Tip: drag an audio file onto a segment to replace its voice
+                      </span>
                     </div>
                   </div>
                 )}
@@ -1562,6 +1622,7 @@ const Editor = () => {
               toast.success("Saved", { duration: 1500 });
             } catch (e) { toast.error("Save failed"); }
           }}
+          onSpeedChange={(newSpeed) => handleSegmentSpeedChange(selectedSegmentIdx, newSpeed)}
           onSeekToSegment={() => seekToTime(segments[selectedSegmentIdx].start || 0, true)}
           onPlayPreview={() => previewLine(selectedSegmentIdx)}
           onRegenerate={() => regenerateSegment(selectedSegmentIdx)}

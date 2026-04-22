@@ -1,0 +1,43 @@
+{
+  "summary": "Iteration 15 (VAD snap-to-voice + per-segment Speed slider + drag-drop audio replace + voice-replace regression) tested end-to-end. All 7 unit tests in test_vad_and_speed.py PASS. Wrote 9 new integration tests in test_iteration15_vad_speed_dragdrop.py — ALL 9 PASS. Frontend verified live: snap-to-voice button works (toast 'Snapped 2 / 2 segments to voice', segment timings visibly snapped 1.9→2.0 / 4.1→4.0 / 5.9→6.0 / 8.1→8.0). SegmentPropertiesPanel speed slider, value label and fit label all render with correct testids and live-update; debounced PATCH to /api/projects/{id} persists speed (verified via network log + GET).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/tools/voice-replace", "issue": "Endpoint accepts request and the run_demucs_chunked NameError is gone (regression confirmed); for non-video inputs it may still log demucs warnings then fall back to original audio — acceptable."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Editor.jsx (line 883)", "issue": "Snap-to-voice button AND WaveformTimeline are gated on `originalVideoUrl` (i.e., file_type === 'video'). Audio-only projects upload fine, but the entire timeline/snap block is hidden, so users with audio-only sources cannot access the new VAD or drag-drop features even though the backend supports it. Suggest changing the gate at line 883 from `{originalVideoUrl && (...)}` to `{(originalVideoUrl || audioUrl) && (...)}` (or load audio-only into a hidden <audio> element similar to originalVideoRef).", "selector": "[data-testid=snap-to-voice-btn]", "priority": "MEDIUM"},
+      {"component": "Editor.jsx snap-to-voice toast", "issue": "Toast appears duplicated ('Snapped 2 / 2 segments to voice || Snapped 2 / 2 segments to voice'). Likely a double render or two toast calls in the success handler. Visible only briefly so low impact.", "selector": "[data-sonner-toast]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration15_vad_speed_dragdrop.py",
+    "/app/backend/tests/test_vad_and_speed.py",
+    "/app/test_reports/pytest/iter15_results.xml",
+    "/app/test_reports/pytest/vad_speed_results.xml"
+  ],
+  "action_items": [
+    "Fix Editor.jsx line 883 conditional so snap-to-voice and WaveformTimeline render for audio-only projects too (use `originalVideoUrl || audioUrl`).",
+    "Investigate duplicate snap-to-voice toast (low priority cosmetic)."
+  ],
+  "critical_code_review_comments": [
+    "Editor.jsx is 1719 lines — exceeds the 700-line guideline; consider splitting into Timeline, ActorPanel, Pipeline subcomponents.",
+    "regenerate_segment_audio reads `seg.get('speed', '1.0')` then casts to float; OK but value type is sometimes string and sometimes number (frontend sends Number(e.target.value)) — recommend normalising to float on PATCH for consistency.",
+    "upload-segment-audio endpoint silently ignores out-of-range segment_id (no DB write, but still returns 200 with audio_path) — should return 400 to caller.",
+    "snap-to-voice success path persists changes via $set on the whole `segments` array; concurrent edits could race with the debounced PATCH from the speed slider — consider segment-level updates."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration15_vad_speed_dragdrop.py (new)"
+  ],
+  "success_rate": {"backend": "100% (16/16 tests across 2 files)", "frontend": "100% (snap-to-voice + speed slider + fit label + persistence all verified). Drag-drop highlight could not be visually verified because the synthetic test mp4 produced 'DEMUXER_ERROR_NO_SUPPORTED_STREAMS' in the browser <audio> element used by WaveformTimeline — this is a test asset issue, not a code issue. Code review of WaveformTimeline.jsx confirms onDropAudio/dragover/drop handlers and ring-2 highlight are wired correctly."},
+  "test_credentials": "newdemo@voxidub.com / demo123456 (loaded from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Created two TEST_ projects via API: proj_d74bfa3ee48a (audio-only TEST_UI_iter15) and proj_7cd7cf3b3795 (video TEST_UI_iter15_video). Both contain the same 10s 2-tone WAV-derived source and 2 patched segments at 1.9-4.1 and 5.9-8.1.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Run unit tests: `cd /app/backend && REACT_APP_BACKEND_URL=https://check-and-build.preview.emergentagent.com python -m pytest tests/test_vad_and_speed.py tests/test_iteration15_vad_speed_dragdrop.py -v`. For UI re-test, double-click a segment row to open the SegmentPropertiesPanel (single click just selects). The snap-to-voice button only appears when file_type === 'video' (see ui_bugs above).",
+  "rca of the issue": "Snap-to-voice & drag-drop UX gap RCA: frontend/src/components/Editor.jsx:883 wraps the WaveformTimeline + button row in `{originalVideoUrl && (...)}`. originalVideoUrl is only loaded at line 110 for `file_type === 'video'`. Therefore any audio-only project (which the backend fully supports — VAD endpoints accept WAV and return correct voice_regions) cannot reach these features from the UI. Mitigation: change the gate to `{(originalVideoUrl || audioUrl) && segments.length > 0 && (...)}` and feed `audioUrl || originalVideoUrl` into WaveformTimeline (already done internally at line 918)."
+}

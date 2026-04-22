@@ -14,6 +14,7 @@ import { Play, Pause, MagnifyingGlassPlus, MagnifyingGlassMinus, ArrowClockwise 
  *   onSeek: (time) => void — called when user clicks or drags the playhead
  *   onSegmentClick: (idx) => void — called when user clicks a region
  *   onSegmentResize: (idx, newStart, newEnd) => void — called when user drags a region edge
+ *   onDropAudio: (idx, file) => void — called when user drops an audio file onto a region
  *   currentTime: number — current playback time (for sync)
  *   isDark: boolean
  */
@@ -50,6 +51,7 @@ const WaveformTimeline = ({
   onSeek,
   onSegmentClick,
   onSegmentResize,
+  onDropAudio,
   isDark = false,
 }) => {
   const containerRef = useRef(null);
@@ -62,6 +64,7 @@ const WaveformTimeline = ({
   const [zoom, setZoom] = useState(50); // pixels per second
   const [loadError, setLoadError] = useState(null);
   const [wsDuration, setWsDuration] = useState(0);
+  const [dropTargetIdx, setDropTargetIdx] = useState(-1);
 
   const getSpeakerColorIdx = useCallback(
     (speakerId) => {
@@ -211,6 +214,54 @@ const WaveformTimeline = ({
   const handleZoomOut = () => setZoom((z) => Math.max(10, z / 1.5));
   const handleZoomReset = () => setZoom(50);
 
+  // Compute which segment index the pointer is over (used for drag-drop audio).
+  const getSegmentAtPointer = useCallback(
+    (clientX) => {
+      if (!containerRef.current || !wsRef.current) return -1;
+      const wrapper = containerRef.current;
+      const rect = wrapper.getBoundingClientRect();
+      const relX = clientX - rect.left + wrapper.scrollLeft;
+      const dur = wsDuration || wsRef.current.getDuration() || 0;
+      if (!dur) return -1;
+      // wavesurfer canvas width = dur * zoom (approx). Use content width.
+      const contentWidth = dur * zoom;
+      const t = (relX / contentWidth) * dur;
+      for (let i = 0; i < segments.length; i++) {
+        const s = segments[i];
+        if (t >= (s.start || 0) && t <= (s.end || 0)) return i;
+      }
+      return -1;
+    },
+    [segments, wsDuration, zoom]
+  );
+
+  const handleDragOver = (e) => {
+    if (!onDropAudio) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    const idx = getSegmentAtPointer(e.clientX);
+    if (idx !== dropTargetIdx) setDropTargetIdx(idx);
+  };
+
+  const handleDragLeave = (e) => {
+    // only clear if leaving the container (not child)
+    if (e.currentTarget === e.target) setDropTargetIdx(-1);
+  };
+
+  const handleDrop = (e) => {
+    if (!onDropAudio) return;
+    e.preventDefault();
+    const idx = getSegmentAtPointer(e.clientX);
+    setDropTargetIdx(-1);
+    if (idx < 0) return;
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!file) return;
+    if (!file.type.startsWith("audio/") && !/\.(mp3|wav|m4a|ogg|flac|aac|webm)$/i.test(file.name)) {
+      return;
+    }
+    onDropAudio(idx, file);
+  };
+
   if (!audioUrl) return null;
 
   return (
@@ -273,9 +324,19 @@ const WaveformTimeline = ({
       <div
         ref={containerRef}
         data-testid="waveform-canvas"
-        className={`w-full overflow-x-auto rounded-sm ${isDark ? "bg-zinc-950" : "bg-zinc-50"}`}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`relative w-full overflow-x-auto rounded-sm ${isDark ? "bg-zinc-950" : "bg-zinc-50"} ${
+          dropTargetIdx >= 0 ? "ring-2 ring-cyan-400 ring-offset-0" : ""
+        }`}
         style={{ minHeight: 72 }}
       />
+      {dropTargetIdx >= 0 && (
+        <p className={`text-[10px] mt-1 font-semibold ${isDark ? "text-cyan-400" : "text-cyan-700"}`}>
+          Drop audio here → Segment {dropTargetIdx + 1}
+        </p>
+      )}
       {!ready && !loadError && (
         <p className={`text-[10px] ${isDark ? "text-zinc-500" : "text-zinc-400"} mt-1`}>
           Loading waveform…

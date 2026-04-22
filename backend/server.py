@@ -3168,16 +3168,16 @@ async def tool_voice_replace(video: UploadFile = File(...), extra_text: str = Fo
         
         # Step 2: Demucs vocal removal (get background only)
         logger.info("Voice Replace: Running Demucs...")
+        import shutil as sh
         try:
-            bg_audio = await asyncio.get_event_loop().run_in_executor(None, lambda: run_demucs_chunked(audio_path))
-            if bg_audio:
-                import shutil as sh
-                sh.copy2(bg_audio, bg_path)
+            bg_bytes = await asyncio.get_event_loop().run_in_executor(None, lambda: extract_background_audio(vid_path))
+            if bg_bytes:
+                with open(bg_path, "wb") as bgf:
+                    bgf.write(bg_bytes)
             else:
                 sh.copy2(audio_path, bg_path)
         except Exception as e:
             logger.warning(f"Demucs failed: {e}, using original audio as background")
-            import shutil as sh
             sh.copy2(audio_path, bg_path)
         
         # Step 3: Transcribe with Whisper

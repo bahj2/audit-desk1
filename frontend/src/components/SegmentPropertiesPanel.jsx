@@ -41,6 +41,7 @@ const SegmentPropertiesPanel = ({
   onClose,
   onTextChange,
   onTextSave,
+  onSpeedChange,
   onSeekToSegment,
   onPlayPreview,
   onRegenerate,
@@ -278,6 +279,96 @@ const SegmentPropertiesPanel = ({
             </div>
           )}
         </div>
+
+        {/* Per-segment Speed slider + density/auto-fit indicator */}
+        {(() => {
+          const segSpeed = Number(segment.speed ?? 1.0);
+          const segDur = Math.max(0.01, (segment.end || 0) - (segment.start || 0));
+          const text = String(segment.translated || "");
+          const chars = text.length;
+          // typical comfortable Khmer/English density ~= 12-16 chars/sec at 1.0x
+          const effSec = segDur * segSpeed;
+          const density = effSec > 0 ? chars / effSec : 0;
+          let fit = "ok";
+          if (density > 18) fit = "tight";
+          if (density > 22) fit = "overflow";
+          const fitColor =
+            fit === "overflow"
+              ? isDark ? "text-rose-400" : "text-rose-600"
+              : fit === "tight"
+              ? isDark ? "text-amber-400" : "text-amber-600"
+              : isDark ? "text-emerald-400" : "text-emerald-600";
+          const fitLabel =
+            fit === "overflow"
+              ? "Overflow — will auto-speed"
+              : fit === "tight"
+              ? "Tight fit"
+              : "Good fit";
+          return (
+            <div
+              className={`pt-3 border-t ${isDark ? "border-zinc-800" : "border-black/10"}`}
+              data-testid="panel-speed-section"
+            >
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  className={`text-[10px] uppercase tracking-wider font-semibold ${
+                    isDark ? "text-zinc-400" : "text-zinc-500"
+                  }`}
+                >
+                  Voice speed
+                </label>
+                <span
+                  className={`text-[11px] font-mono font-bold ${
+                    isDark ? "text-zinc-300" : "text-zinc-700"
+                  }`}
+                  data-testid="panel-speed-value"
+                >
+                  {segSpeed.toFixed(2)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={2.0}
+                step={0.05}
+                value={segSpeed}
+                onChange={(e) => onSpeedChange && onSpeedChange(Number(e.target.value))}
+                data-testid="panel-speed-slider"
+                className="w-full h-1 bg-zinc-200 rounded-sm appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-cyan-400 [&::-webkit-slider-thumb]:rounded-sm"
+              />
+              <div className="flex justify-between text-[9px] text-zinc-400 mt-0.5">
+                <span>0.5x</span>
+                <span>1.0x</span>
+                <span>2.0x</span>
+              </div>
+              <div className="flex items-center justify-between mt-2">
+                <div
+                  className={`flex-1 h-1 rounded-sm overflow-hidden ${
+                    isDark ? "bg-zinc-800" : "bg-zinc-100"
+                  }`}
+                  title={`${chars} chars / ${effSec.toFixed(1)}s = ${density.toFixed(1)} c/s`}
+                >
+                  <div
+                    className={`h-full transition-all ${
+                      fit === "overflow"
+                        ? "bg-rose-500"
+                        : fit === "tight"
+                        ? "bg-amber-500"
+                        : "bg-emerald-500"
+                    }`}
+                    style={{ width: `${Math.min(100, (density / 24) * 100)}%` }}
+                  />
+                </div>
+                <span className={`text-[10px] ml-2 font-semibold ${fitColor}`} data-testid="panel-fit-label">
+                  {fitLabel}
+                </span>
+              </div>
+              <p className={`text-[9px] mt-1 ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
+                {chars} chars · {segDur.toFixed(1)}s slot · {density.toFixed(1)} chars/s
+              </p>
+            </div>
+          );
+        })()}
 
         {/* Audio controls */}
         <div
