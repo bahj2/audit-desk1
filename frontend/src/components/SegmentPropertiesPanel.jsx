@@ -446,18 +446,23 @@ const SegmentPropertiesPanel = ({
         {/* Per-segment Delivery Style — makes voice sound like movie / drama / horror etc. (Gemini only) */}
         {(() => {
           const STYLES = [
-            { id: "", label: "Natural",    emoji: "🔘", tag: "" },
-            { id: "drama",    label: "Drama",    emoji: "🎭", tag: "dramatic, intense" },
-            { id: "movie",    label: "Movie",    emoji: "🎬", tag: "cinematic, narrator" },
-            { id: "narrator", label: "Narrator", emoji: "📖", tag: "calm, storytelling" },
-            { id: "news",     label: "News",     emoji: "📺", tag: "professional, clear" },
-            { id: "excited",  label: "Excited",  emoji: "🔥", tag: "excited, energetic" },
-            { id: "sad",      label: "Sad",      emoji: "😢", tag: "sad, somber" },
-            { id: "angry",    label: "Angry",    emoji: "😠", tag: "angry, intense" },
-            { id: "whisper",  label: "Whisper",  emoji: "🤫", tag: "whispering, quiet" },
-            { id: "romantic", label: "Romantic", emoji: "💞", tag: "romantic, warm" },
-            { id: "horror",   label: "Horror",   emoji: "😱", tag: "scared, tense" },
-            { id: "comedy",   label: "Comedy",   emoji: "🤣", tag: "playful, laughing" },
+            { id: "",           label: "Natural",      khmer: "ធម្មតា",      emoji: "🔘", tag: "" },
+            { id: "drama",      label: "Drama",        khmer: "រឿងភ្ញាក់ផ្អើល", emoji: "🎭", tag: "dramatic, intense" },
+            { id: "movie",      label: "Movie",        khmer: "ភាពយន្ត",     emoji: "🎬", tag: "cinematic, narrator" },
+            { id: "narrator",   label: "Narrator",     khmer: "និយាយរឿង",   emoji: "📖", tag: "calm, storytelling" },
+            { id: "news",       label: "News",         khmer: "ព័ត៌មាន",     emoji: "📺", tag: "professional, clear" },
+            { id: "excited",    label: "Excited",      khmer: "រំភើប",      emoji: "🔥", tag: "excited, energetic" },
+            { id: "sad",        label: "Sad",          khmer: "ក្រៀមក្រំ",   emoji: "😢", tag: "sad, somber" },
+            { id: "angry",      label: "Angry",        khmer: "ខឹង",        emoji: "😠", tag: "angry, intense" },
+            { id: "whisper",    label: "Whisper",      khmer: "ខ្សឹប",       emoji: "🤫", tag: "whispering, quiet" },
+            { id: "romantic",   label: "Romantic",     khmer: "មនោសញ្ចេតនា", emoji: "💞", tag: "romantic, warm" },
+            { id: "horror",     label: "Horror",       khmer: "រន្ធត់",      emoji: "😱", tag: "scared, tense" },
+            { id: "comedy",     label: "Comedy",       khmer: "កំប្លែង",     emoji: "🤣", tag: "playful, laughing" },
+            // New Khmer-drama styles
+            { id: "sweet",      label: "Sweet",        khmer: "ផ្អែម",       emoji: "🍯", tag: "sweet, affectionate, tender" },
+            { id: "gentle",     label: "Gentle",       khmer: "ស្រន់",      emoji: "🌸", tag: "soft, gentle, calm" },
+            { id: "tender",     label: "Tender",       khmer: "ស្មោះ",      emoji: "🥹", tag: "sincere, heartfelt, warm" },
+            { id: "heartbroken",label: "Heartbroken",  khmer: "ខូចចិត្ត",    emoji: "💔", tag: "heartbroken, sorrowful, trembling" },
           ];
           const currentStyle = String(segment.style || "");
           return (
@@ -498,7 +503,10 @@ const SegmentPropertiesPanel = ({
                       title={s.tag ? `Gemini tag: [${s.tag}]` : "No style (default)"}
                     >
                       <span>{s.emoji}</span>
-                      <span>{s.label}</span>
+                      <span>{s.khmer || s.label}</span>
+                      <span className={`text-[8px] opacity-60 ${active ? "" : "hidden sm:inline"}`}>
+                        {s.label}
+                      </span>
                     </button>
                   );
                 })}

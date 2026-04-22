@@ -1399,17 +1399,22 @@ def _get_audio_duration(audio_path: str) -> float:
 # Map per-segment "style" id (drama, movie, horror, etc.) → Gemini audio tag text.
 # Keep in sync with SegmentPropertiesPanel.jsx STYLES array.
 _SEGMENT_STYLE_TAGS = {
-    "drama":    "dramatic, intense",
-    "movie":    "cinematic, narrator",
-    "narrator": "calm, storytelling",
-    "news":     "professional, clear",
-    "excited":  "excited, energetic",
-    "sad":      "sad, somber",
-    "angry":    "angry, intense",
-    "whisper":  "whispering, quiet",
-    "romantic": "romantic, warm",
-    "horror":   "scared, tense",
-    "comedy":   "playful, laughing",
+    "drama":     "dramatic, intense",
+    "movie":     "cinematic, narrator",
+    "narrator":  "calm, storytelling",
+    "news":      "professional, clear",
+    "excited":   "excited, energetic",
+    "sad":       "sad, somber",
+    "angry":     "angry, intense",
+    "whisper":   "whispering, quiet",
+    "romantic":  "romantic, warm",
+    "horror":    "scared, tense",
+    "comedy":    "playful, laughing",
+    # New Khmer-drama styles
+    "sweet":     "sweet, affectionate, tender",          # ផ្អែម
+    "gentle":    "soft, gentle, calm",                   # ស្រន់
+    "tender":    "sincere, heartfelt, warm",             # ស្មោះ
+    "heartbroken": "heartbroken, sorrowful, trembling",  # ខូចចិត្ត
 }
 
 
