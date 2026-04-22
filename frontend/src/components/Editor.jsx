@@ -1877,13 +1877,22 @@ const Editor = () => {
           voiceLabel={(() => {
             const a = actors.find(a => a.id === segments[selectedSegmentIdx].speaker);
             if (!a) return "Auto (default)";
-            if (a.tts_provider === "gemini") return a.gemini_voice_display || a.gemini_voice || "Gemini voice";
-            if (a.tts_provider === "gcloud") return a.gcloud_voice || "Google voice";
+            // Determine provider robustly: explicit tts_provider wins, else infer from fields
+            const provider = a.tts_provider
+              || (a.gemini_voice ? "gemini"
+                  : a.gcloud_voice ? "gcloud"
+                  : "edge");
+            if (provider === "gemini") return a.gemini_voice_display || a.gemini_voice || "Gemini voice";
+            if (provider === "gcloud") return a.gcloud_voice || "Google voice";
             return a.voice || "Auto (default)";
           })()}
           voiceProvider={(() => {
             const a = actors.find(a => a.id === segments[selectedSegmentIdx].speaker);
-            return a?.tts_provider || "edge";
+            if (!a) return "edge";
+            return a.tts_provider
+              || (a.gemini_voice ? "gemini"
+                  : a.gcloud_voice ? "gcloud"
+                  : "edge");
           })()}
           onClose={() => setSelectedSegmentIdx(null)}
           onTextChange={(newText) => {
