@@ -346,10 +346,13 @@ const Editor = () => {
       try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
       toast.success(`Gemini Voice: ${voiceData.voiceName}`);
     } else if (voiceData.provider === "kiri") {
-      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "kiri", kiri_voice: voiceData.voiceId, kiri_voice_display: voiceData.voiceName, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
+      const patch = voiceData.kiri_clone_id
+        ? { tts_provider: "kiri", kiri_voice: null, kiri_voice_display: voiceData.voiceName, kiri_clone_id: voiceData.kiri_clone_id, kiri_clone_jwt: voiceData.kiri_clone_jwt, gemini_voice: null, gcloud_voice: null, gcloud_language: null }
+        : { tts_provider: "kiri", kiri_voice: voiceData.voiceId, kiri_voice_display: voiceData.voiceName, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null };
+      const updated = actors.map(a => a.id === actorId ? { ...a, ...patch } : a);
       setActors(updated);
       try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
-      toast.success(`Kiri Voice: ${voiceData.voiceName}`);
+      toast.success(`${voiceData.kiri_clone_id ? "Kiri Clone" : "Kiri Voice"}: ${voiceData.voiceName}`);
     }
   };
 

@@ -42,6 +42,18 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
   const [kiriVoices, setKiriVoices] = useState([]);
   const [kiriEnabled, setKiriEnabled] = useState(false);
   const [kiriExpanded, setKiriExpanded] = useState(true);
+  // KiriTTS OAuth session (for voice clones). Stored in localStorage.
+  const [kiriSession, setKiriSession] = useState(() => {
+    try {
+      const raw = localStorage.getItem("voxidub_kiri_session");
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  });
+  const [kiriLoginOpen, setKiriLoginOpen] = useState(false);
+  const [kiriEmail, setKiriEmail] = useState("");
+  const [kiriPassword, setKiriPassword] = useState("");
+  const [kiriLoggingIn, setKiriLoggingIn] = useState(false);
+  const [kiriLoginErr, setKiriLoginErr] = useState("");
   const [customClones, setCustomClones] = useState(() => {
     // Load user-added Kiri voice clone IDs from localStorage (survives reloads)
     try {
@@ -106,6 +118,64 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
     const next = customClones.filter(c => c.name !== voiceId);
     setCustomClones(next);
     try { localStorage.setItem("voxidub_kiri_clones", JSON.stringify(next)); } catch { /* noop */ }
+  };
+
+  // Login to KiriTTS and cache JWT + clone list in localStorage.
+  const connectKiriAccount = async () => {
+    if (!kiriEmail.trim() || !kiriPassword) return;
+    setKiriLoggingIn(true); setKiriLoginErr("");
+    try {
+      const r = await axios.post(
+        `${API}/kiri-login`,
+        { email: kiriEmail.trim(), password: kiriPassword },
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 20000 }
+      );
+      const session = {
+        jwt: r.data.jwt,
+        clones: r.data.clones || [],
+        connectedAt: Date.now(),
+        email: kiriEmail.trim(),
+      };
+      setKiriSession(session);
+      try { localStorage.setItem("voxidub_kiri_session", JSON.stringify(session)); } catch { /* noop */ }
+      setKiriLoginOpen(false);
+      setKiriEmail(""); setKiriPassword("");
+    } catch (e) {
+      setKiriLoginErr(e.response?.data?.detail || e.message || "Login failed");
+    } finally {
+      setKiriLoggingIn(false);
+    }
+  };
+
+  const disconnectKiri = () => {
+    setKiriSession(null);
+    try { localStorage.removeItem("voxidub_kiri_session"); } catch { /* noop */ }
+  };
+
+  // Preview a Kiri clone voice (uses JWT + clone id)
+  const previewKiriClone = async (cloneId) => {
+    if (!kiriSession?.jwt) return;
+    const key = `kiri_clone_${cloneId}`;
+    if (playingVoice === key) { stopPreview(); return; }
+    stopPreview();
+    setPreviewLoading(key);
+    try {
+      const r = await axios.post(
+        `${API}/kiri-clone-preview`,
+        { text: "សួស្តី! នេះ​ជា​សម្លេង​ក្លូន​ប្រើ​បាន​ល្អ។", voice_clone_id: cloneId, jwt: kiriSession.jwt },
+        { responseType: "blob", timeout: 60000 }
+      );
+      const url = URL.createObjectURL(r.data);
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      setPlayingVoice(key);
+      setPreviewLoading(null);
+      audio.onended = () => { setPlayingVoice(null); URL.revokeObjectURL(url); };
+      audio.play();
+    } catch {
+      setPreviewLoading(null);
+      setPlayingVoice(null);
+    }
   };
 
   const previewVoice = async (voiceName, provider = "edge") => {
@@ -241,7 +311,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
               </div>
             ) : (
               <div className="space-y-1">
-                {/* My Voice Clones (KiriTTS custom-cloned voices the user added by voice ID) */}
+                {/* My Voice Clones — OAuth login required to use KiriTTS voice clones */}
                 {kiriEnabled && (
                   <div>
                     <div className={`flex items-center justify-between px-3 py-2 rounded-sm ${d ? 'bg-zinc-900' : 'bg-zinc-50'} border ${d ? 'border-zinc-800' : 'border-black/10'}`}>
@@ -251,94 +321,99 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                           My voice clones
                         </span>
                         <span className={`text-[10px] px-1.5 py-0.5 rounded ${d ? 'bg-pink-900/40 text-pink-400' : 'bg-pink-50 text-pink-700'}`}>
-                          {customClones.length}
+                          {kiriSession?.clones?.length || 0}
                         </span>
-                        <span className={`text-[9px] font-semibold uppercase tracking-wider ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
-                          Kiri clone voices
-                        </span>
+                        {kiriSession?.email && (
+                          <span className={`text-[9px] font-medium ${d ? 'text-zinc-400' : 'text-zinc-500'}`} title={kiriSession.email}>
+                            · {kiriSession.email.split('@')[0]}
+                          </span>
+                        )}
                       </div>
-                      <button
-                        data-testid="add-kiri-clone-btn"
-                        onClick={() => setCloneInputOpen((v) => !v)}
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded ${d ? 'bg-pink-500/20 text-pink-300 hover:bg-pink-500/30' : 'bg-pink-100 text-pink-700 hover:bg-pink-200'}`}
-                      >
-                        {cloneInputOpen ? '× Close' : '+ Add clone'}
-                      </button>
+                      {kiriSession ? (
+                        <button
+                          data-testid="kiri-disconnect-btn"
+                          onClick={disconnectKiri}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded ${d ? 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700' : 'bg-zinc-200 text-zinc-700 hover:bg-zinc-300'}`}
+                        >
+                          × Disconnect
+                        </button>
+                      ) : (
+                        <button
+                          data-testid="kiri-connect-btn"
+                          onClick={() => setKiriLoginOpen(v => !v)}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded ${d ? 'bg-pink-500/20 text-pink-300 hover:bg-pink-500/30' : 'bg-pink-500 text-white hover:bg-pink-600'}`}
+                        >
+                          {kiriLoginOpen ? '× Close' : '🔐 Connect KiriTTS'}
+                        </button>
+                      )}
                     </div>
 
-                    {cloneInputOpen && (
-                      <div className={`px-3 py-2 space-y-1.5 border-t-0 border rounded-b-sm ${d ? 'bg-zinc-900/50 border-zinc-800' : 'bg-white border-black/10'}`} data-testid="kiri-clone-input-panel">
+                    {kiriLoginOpen && !kiriSession && (
+                      <div className={`px-3 py-2 space-y-1.5 border rounded-b-sm ${d ? 'bg-zinc-900/50 border-zinc-800' : 'bg-white border-black/10'}`} data-testid="kiri-login-panel">
                         <p className={`text-[10px] ${d ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                          1. ទៅ <a href="https://www.kiritts.com/dashboard" target="_blank" rel="noreferrer" className="text-pink-500 underline">kiritts.com/dashboard</a> → បង្កើត voice clone ថ្មី<br/>
-                          2. Copy <b>voice name/ID</b> → បិទភ្ជាប់ខាងក្រោម
+                          Login with your <a href="https://www.kiritts.com/dashboard" target="_blank" rel="noreferrer" className="text-pink-500 underline">kiritts.com</a> account to use voice clones. Only the session token is saved — never your password.
                         </p>
                         <input
-                          type="text"
-                          placeholder="Kiri voice name / ID (e.g., my_voice_01)"
-                          value={cloneIdInput}
-                          onChange={(e) => setCloneIdInput(e.target.value)}
-                          data-testid="kiri-clone-id-input"
+                          type="email"
+                          placeholder="KiriTTS email"
+                          value={kiriEmail}
+                          onChange={(e) => setKiriEmail(e.target.value)}
+                          data-testid="kiri-email-input"
                           className={`w-full text-[11px] px-2 py-1.5 rounded-sm border ${d ? 'bg-zinc-900 border-zinc-700 text-zinc-100' : 'bg-white border-black/20 text-zinc-900'} focus:outline-none focus:ring-1 focus:ring-pink-500/50`}
                         />
                         <input
-                          type="text"
-                          placeholder="Friendly label (ឧ. សំឡេងខ្ញុំ)"
-                          value={cloneLabelInput}
-                          onChange={(e) => setCloneLabelInput(e.target.value)}
-                          data-testid="kiri-clone-label-input"
+                          type="password"
+                          placeholder="KiriTTS password"
+                          value={kiriPassword}
+                          onChange={(e) => setKiriPassword(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') connectKiriAccount(); }}
+                          data-testid="kiri-password-input"
                           className={`w-full text-[11px] px-2 py-1.5 rounded-sm border ${d ? 'bg-zinc-900 border-zinc-700 text-zinc-100' : 'bg-white border-black/20 text-zinc-900'} focus:outline-none focus:ring-1 focus:ring-pink-500/50`}
                         />
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            value={cloneGenderInput}
-                            onChange={(e) => setCloneGenderInput(e.target.value)}
-                            data-testid="kiri-clone-gender-input"
-                            className={`text-[11px] px-2 py-1 rounded-sm border ${d ? 'bg-zinc-900 border-zinc-700 text-zinc-100' : 'bg-white border-black/20 text-zinc-900'}`}
-                          >
-                            <option value="MALE">Male</option>
-                            <option value="FEMALE">Female</option>
-                          </select>
-                          <button
-                            onClick={addKiriClone}
-                            data-testid="kiri-clone-save-btn"
-                            disabled={!cloneIdInput.trim()}
-                            className={`flex-1 text-[11px] font-bold px-2 py-1 rounded-sm ${d ? 'bg-pink-500/20 text-pink-300 hover:bg-pink-500/30 disabled:opacity-40' : 'bg-pink-500 text-white hover:bg-pink-600 disabled:opacity-40'}`}
-                          >
-                            Save clone voice
-                          </button>
-                        </div>
+                        {kiriLoginErr && <p className={`text-[10px] ${d ? 'text-rose-400' : 'text-rose-600'}`}>{kiriLoginErr}</p>}
+                        <button
+                          onClick={connectKiriAccount}
+                          disabled={kiriLoggingIn || !kiriEmail.trim() || !kiriPassword}
+                          data-testid="kiri-login-submit-btn"
+                          className={`w-full text-[11px] font-bold px-2 py-1.5 rounded-sm ${d ? 'bg-pink-500/20 text-pink-300 hover:bg-pink-500/30 disabled:opacity-40' : 'bg-pink-500 text-white hover:bg-pink-600 disabled:opacity-40'}`}
+                        >
+                          {kiriLoggingIn ? 'Connecting…' : 'Connect & load clones'}
+                        </button>
                       </div>
                     )}
 
-                    {customClones.length > 0 && (
+                    {kiriSession?.clones?.length > 0 && (
                       <div className="grid grid-cols-2 gap-1.5 px-2 py-2">
-                        {customClones.map(v => {
-                          const isMale = v.gender === "MALE";
-                          const displayName = v.khmer_name && v.khmer_name !== v.name
-                            ? `${v.khmer_name} · ${v.name}`
-                            : v.name;
+                        {kiriSession.clones.map(v => {
+                          const isMale = (v.gender || "MALE") === "MALE";
+                          const pvKey = `kiri_clone_${v.id}`;
                           return (
-                            <div key={`clone-${v.name}`} className="relative group">
-                              <VoiceButton
-                                voice={{ id: `kiri_${v.name}`, name: `${displayName} — Clone`, voice: v.name }}
-                                isMale={isMale}
-                                d={d}
-                                isPlaying={playingVoice === v.name}
-                                isLoading={previewLoading === v.name}
-                                onSelect={() => onSelect({ provider: "kiri", voiceId: v.name, voiceName: displayName, gender: isMale ? "male" : "female" })}
-                                onPreview={() => previewVoice(v.name, "kiri")}
-                                isKiri
-                              />
-                              <button
-                                onClick={() => removeKiriClone(v.name)}
-                                data-testid={`kiri-clone-remove-${v.name}`}
-                                className={`absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 transition-opacity w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold ${d ? 'bg-rose-500 text-white hover:bg-rose-600' : 'bg-rose-500 text-white hover:bg-rose-600'}`}
-                                title="Remove this clone from the list"
-                              >×</button>
-                            </div>
+                            <VoiceButton
+                              key={`clone-${v.id}`}
+                              voice={{ id: `kiri_clone_${v.id}`, name: `${v.name} — Clone`, voice: String(v.id) }}
+                              isMale={isMale}
+                              d={d}
+                              isPlaying={playingVoice === pvKey}
+                              isLoading={previewLoading === pvKey}
+                              onSelect={() => onSelect({
+                                provider: "kiri",
+                                voiceId: v.name,
+                                voiceName: v.name,
+                                gender: isMale ? "male" : "female",
+                                kiri_clone_id: v.id,
+                                kiri_clone_jwt: kiriSession.jwt,
+                              })}
+                              onPreview={() => previewKiriClone(v.id)}
+                              isKiri
+                            />
                           );
                         })}
                       </div>
+                    )}
+                    {kiriSession && (!kiriSession.clones || kiriSession.clones.length === 0) && (
+                      <p className={`text-[10px] px-3 py-2 ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                        Connected but no ready clones found. Create one at <a href="https://www.kiritts.com/dashboard" target="_blank" rel="noreferrer" className="text-pink-500 underline">kiritts.com</a>.
+                      </p>
                     )}
                   </div>
                 )}

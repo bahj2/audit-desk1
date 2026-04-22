@@ -2012,14 +2012,24 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     audio_seg = None
 
     # Try Kiri TTS (Khmer-native — best Khmer quality)
-    if provider == "kiri" and KIRI_TTS_API_KEY and actor and actor.get("kiri_voice"):
-        try:
-            audio_bytes = await synthesize_kiri_tts(text=seg["translated"], voice_name=actor["kiri_voice"])
-            # Kiri returns WAV even though content-type says audio/mpeg — let ffmpeg auto-detect
-            audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
-            audio_seg = normalize_tts_loudness(audio_seg)
-        except Exception as e:
-            logger.warning(f"Kiri TTS failed for segment {segment_idx}, will try Gemini/Edge: {str(e)[:150]}")
+    if provider == "kiri" and actor:
+        # Voice clones use OAuth JWT; standard voices use API key
+        clone_id = actor.get("kiri_clone_id")
+        clone_jwt = actor.get("kiri_clone_jwt")
+        if clone_id and clone_jwt:
+            try:
+                audio_bytes = await synthesize_kiri_clone(text=seg["translated"], voice_clone_id=int(clone_id), jwt=clone_jwt)
+                audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
+                audio_seg = normalize_tts_loudness(audio_seg)
+            except Exception as e:
+                logger.warning(f"Kiri CLONE failed (jwt may be expired): {str(e)[:200]}")
+        elif KIRI_TTS_API_KEY and actor.get("kiri_voice"):
+            try:
+                audio_bytes = await synthesize_kiri_tts(text=seg["translated"], voice_name=actor["kiri_voice"])
+                audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
+                audio_seg = normalize_tts_loudness(audio_seg)
+            except Exception as e:
+                logger.warning(f"Kiri TTS failed for segment {segment_idx}, will try Gemini/Edge: {str(e)[:150]}")
 
     # Try Gemini TTS
     if audio_seg is None and provider == "gemini" and GEMINI_TTS_API_KEY and actor and actor.get("gemini_voice"):
@@ -2314,25 +2324,47 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             seg_speed = float(seg.get("speed", "1.0"))
 
             # Kiri TTS (Khmer-native provider — tried FIRST for kiri-assigned actors)
-            if provider == "kiri" and KIRI_TTS_API_KEY and speaker in actor_kiri_voice_map:
-                for attempt in range(2):
-                    try:
-                        audio_bytes = await synthesize_kiri_tts(
-                            text=seg["translated"],
-                            voice_name=actor_kiri_voice_map[speaker],
-                        )
-                        # Kiri returns WAV; content-type mislabelled → auto-detect
-                        audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
-                        audio_seg = normalize_tts_loudness(audio_seg)
-                        if seg_duration_ms > 0:
-                            audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
-                        return (seg, audio_seg)
-                    except Exception as e:
-                        err_str = str(e)
-                        logger.warning(f"Kiri TTS attempt {attempt+1}/2 failed: {err_str[:150]}")
-                        if attempt < 1:
-                            await asyncio.sleep(2)
-                logger.error("Kiri TTS failed, falling back to Edge TTS")
+            if provider == "kiri":
+                actor_obj = next((a for a in actors if a.get("id") == speaker), {})
+                clone_id = actor_obj.get("kiri_clone_id")
+                clone_jwt = actor_obj.get("kiri_clone_jwt")
+                if clone_id and clone_jwt:
+                    # Voice CLONE path (uses OAuth JWT)
+                    for attempt in range(2):
+                        try:
+                            audio_bytes = await synthesize_kiri_clone(
+                                text=seg["translated"],
+                                voice_clone_id=int(clone_id),
+                                jwt=clone_jwt,
+                            )
+                            audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
+                            audio_seg = normalize_tts_loudness(audio_seg)
+                            if seg_duration_ms > 0:
+                                audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
+                            return (seg, audio_seg)
+                        except Exception as e:
+                            logger.warning(f"Kiri CLONE attempt {attempt+1}/2 failed: {str(e)[:150]}")
+                            if attempt < 1:
+                                await asyncio.sleep(2)
+                    logger.error("Kiri CLONE failed (JWT may be expired — ask user to re-connect), falling back")
+                elif KIRI_TTS_API_KEY and speaker in actor_kiri_voice_map:
+                    # Standard voice path (uses API key)
+                    for attempt in range(2):
+                        try:
+                            audio_bytes = await synthesize_kiri_tts(
+                                text=seg["translated"],
+                                voice_name=actor_kiri_voice_map[speaker],
+                            )
+                            audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
+                            audio_seg = normalize_tts_loudness(audio_seg)
+                            if seg_duration_ms > 0:
+                                audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
+                            return (seg, audio_seg)
+                        except Exception as e:
+                            logger.warning(f"Kiri TTS attempt {attempt+1}/2 failed: {str(e)[:150]}")
+                            if attempt < 1:
+                                await asyncio.sleep(2)
+                    logger.error("Kiri TTS failed, falling back to Edge TTS")
 
             # Google Cloud TTS
             if provider == "gcloud" and GOOGLE_CLOUD_TTS_API_KEY and speaker in actor_gcloud_voice_map:
@@ -3210,7 +3242,121 @@ async def preview_gemini_tts(req: GeminiTTSRequest):
         raise HTTPException(status_code=500, detail=str(e)[:200])
 
 
-# ===== Kiri TTS public endpoints =====
+# ===== KiriTTS Voice Clones (login-based OAuth flow) =====
+# The /v1/audio/speech API key path only supports the 12 standard voices.
+# To use voice CLONES, we need to auth with KiriTTS using the account's
+# email+password, get a short-lived JWT, then call /voice-clones/ and
+# /speech/generate-speech. We only store the JWT (not password) in the
+# project's actor config so cloned voices can be re-used across sessions.
+
+KIRI_AUTH_URL = "https://api.kiritts.com/auth/login"
+KIRI_CLONE_LIST_URL = "https://api.kiritts.com/voice-clones/"
+KIRI_CLONE_SPEAK_URL = "https://api.kiritts.com/speech/generate-speech"
+
+
+async def kiri_login(email: str, password: str) -> str:
+    """Exchange KiriTTS email+password for a short-lived JWT. Returns the token string."""
+    import httpx
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        r = await client.post(
+            KIRI_AUTH_URL,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data={"username": email, "password": password},
+        )
+        if r.status_code != 200:
+            raise HTTPException(status_code=r.status_code, detail=f"KiriTTS login failed: {r.text[:200]}")
+        data = r.json()
+        tok = data.get("access_token")
+        if not tok:
+            raise HTTPException(status_code=500, detail="KiriTTS login returned no access_token")
+        return tok
+
+
+async def kiri_list_clones(jwt: str) -> list:
+    """Return the list of voice clones owned by the logged-in KiriTTS account."""
+    import httpx
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        r = await client.get(KIRI_CLONE_LIST_URL, headers={"Authorization": f"Bearer {jwt}"})
+        if r.status_code != 200:
+            raise HTTPException(status_code=r.status_code, detail=f"Kiri list clones failed: {r.text[:200]}")
+        return r.json() or []
+
+
+async def synthesize_kiri_clone(text: str, voice_clone_id: int, jwt: str) -> bytes:
+    """Generate speech using a specific Kiri voice clone. Returns WAV bytes."""
+    import httpx
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        r = await client.post(
+            KIRI_CLONE_SPEAK_URL,
+            headers={
+                "Authorization": f"Bearer {jwt}",
+                "Content-Type": "application/json",
+            },
+            json={"script": text, "voice_id": int(voice_clone_id)},
+        )
+        if r.status_code != 200:
+            raise HTTPException(status_code=r.status_code, detail=f"Kiri clone speech failed: {r.text[:200]}")
+        info = r.json()
+        audio_url = info.get("audio_url")
+        if not audio_url:
+            raise HTTPException(status_code=500, detail="Kiri clone speech returned no audio_url")
+        # Download the generated WAV from S3
+        ar = await client.get(audio_url)
+        if ar.status_code != 200:
+            raise HTTPException(status_code=500, detail=f"Kiri S3 download failed: {ar.status_code}")
+        return ar.content
+
+
+class KiriLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+@api_router.post("/kiri-login")
+async def kiri_login_endpoint(req: KiriLoginRequest, authorization: str = Header(None)):
+    """Log the user into KiriTTS and return a JWT the frontend can store locally.
+
+    The JWT (NOT the password) is also echoed back so the frontend can store it
+    in localStorage. Do NOT persist the password on our servers.
+    """
+    await get_current_user(authorization)  # require VoxiDub login
+    email = (req.email or "").strip()
+    password = req.password or ""
+    if not email or not password:
+        raise HTTPException(status_code=400, detail="email and password required")
+    jwt = await kiri_login(email, password)
+    clones = await kiri_list_clones(jwt)
+    # Strip sensitive/internal fields; return only what the picker needs.
+    safe_clones = [
+        {
+            "id": c.get("id"),
+            "name": c.get("name") or f"Clone {c.get('id')}",
+            "status": c.get("status"),
+            "gender": (c.get("gender") or "").upper() or "MALE",
+            "duration": c.get("duration"),
+            "created_at": c.get("created_at"),
+        }
+        for c in clones
+        if c.get("status") == "ready"
+    ]
+    return {"jwt": jwt, "clones": safe_clones, "total": len(safe_clones)}
+
+
+class KiriClonePreviewRequest(BaseModel):
+    text: str
+    voice_clone_id: int
+    jwt: str
+
+
+@api_router.post("/kiri-clone-preview")
+async def kiri_clone_preview(req: KiriClonePreviewRequest):
+    """Preview a Kiri voice clone using the user's stored JWT."""
+    audio_bytes = await synthesize_kiri_clone(req.text, req.voice_clone_id, req.jwt)
+    is_wav = audio_bytes[:4] == b"RIFF"
+    return Response(content=audio_bytes, media_type="audio/wav" if is_wav else "audio/mpeg")
+
+
+
 
 @api_router.get("/kiri-voices")
 async def list_kiri_voices():
