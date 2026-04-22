@@ -910,16 +910,35 @@ const Editor = () => {
     const text = seg?.translated || seg?.original;
     if (!text) { toast.error("No text to preview"); return; }
     setPreviewingIdx(idx);
+    // Use regenerate-segment in RAW mode — honours Gemini/Edge voice assignment
+    // AND skips speed-fit and DB write. You hear exactly what the voice sounds like.
     try {
-      const r = await axios.post(`${API}/projects/${projectId}/preview-tts`, 
-        { text, gender: seg.gender || 'female', speed: ttsSpeed },
+      const r = await axios.post(
+        `${API}/projects/${projectId}/regenerate-segment/${idx}?raw=true&speed=${ttsSpeed}`,
+        null,
         { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob', timeout: 30000 }
       );
       const url = URL.createObjectURL(r.data);
       const audio = new Audio(url);
       audio.onended = () => { setPreviewingIdx(null); URL.revokeObjectURL(url); };
       audio.play();
-    } catch { toast.error("Preview failed"); setPreviewingIdx(null); }
+    } catch {
+      // Fallback to Edge-only preview (older endpoint) so Preview still works
+      // if the segment has no translation yet.
+      try {
+        const r = await axios.post(`${API}/projects/${projectId}/preview-tts`,
+          { text, gender: seg.gender || 'female', speed: ttsSpeed },
+          { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob', timeout: 30000 }
+        );
+        const url = URL.createObjectURL(r.data);
+        const audio = new Audio(url);
+        audio.onended = () => { setPreviewingIdx(null); URL.revokeObjectURL(url); };
+        audio.play();
+      } catch {
+        toast.error("Preview failed");
+        setPreviewingIdx(null);
+      }
+    }
   };
 
   const speakerColors = ['cyan', 'pink', 'amber', 'emerald', 'purple', 'rose'];

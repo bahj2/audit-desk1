@@ -1786,8 +1786,14 @@ async def preview_tts(project_id: str, req: PreviewRequest, authorization: str =
 
 # Generate timestamp-aligned audio
 @api_router.post("/projects/{project_id}/regenerate-segment/{segment_idx}")
-async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int = Query(0), authorization: str = Header(None)):
-    """Regenerate TTS audio for a single segment after text edit."""
+async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int = Query(0), raw: bool = Query(False), authorization: str = Header(None)):
+    """Regenerate TTS audio for a single segment after text edit.
+
+    - raw=False (default): speeds up the audio to fit the segment's time slot
+      and saves to segment.audio_path (for final video render).
+    - raw=True: returns the UNFITTED Gemini/Edge audio for preview purposes only;
+      no DB write, no speed adjustment. Use this for the canvas "Preview" button.
+    """
     import io
     from pydub import AudioSegment
     import edge_tts
@@ -1865,13 +1871,21 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             audio_seg = AudioSegment.from_file(tts_path)
         os.unlink(tts_path)
 
-    if seg_duration_ms > 0:
+    if seg_duration_ms > 0 and not raw:
         audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
 
     # Export and return as audio file
     buf = io.BytesIO()
     audio_seg.export(buf, format="mp3")
     buf.seek(0)
+
+    # Raw preview: stream back without DB write
+    if raw:
+        return StreamingResponse(
+            buf,
+            media_type="audio/mpeg",
+            headers={"Content-Disposition": "inline; filename=preview.mp3"},
+        )
 
     # Save to segment's audio cache
     audio_filename = f"seg_audio_{project_id}_{segment_idx}_{uuid.uuid4().hex[:6]}.mp3"
