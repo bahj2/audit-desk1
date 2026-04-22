@@ -422,7 +422,11 @@ const Editor = () => {
       return true;
     } catch (err) {
       setSaveStatus("error");
-      console.warn("Save failed:", err.message);
+      const detail = err.response?.data?.detail || err.message || "unknown";
+      const status = err.response?.status || "?";
+      console.error("savePatch failed:", status, detail, err.response?.data);
+      // Surface a one-time toast so user knows why (but not for every debounced call)
+      toast.error(`Save failed (${status}): ${String(detail).slice(0, 120)}`, { id: 'save-failed', duration: 3000 });
       return false;
     }
   };
@@ -1969,7 +1973,12 @@ const Editor = () => {
                 { segments },
                 { headers: { Authorization: `Bearer ${token}` } });
               toast.success("Saved", { duration: 1500 });
-            } catch (e) { toast.error("Save failed"); }
+            } catch (e) {
+              const detail = e.response?.data?.detail || e.message || "unknown";
+              const status = e.response?.status || "?";
+              console.error("Save failed:", status, detail, e.response?.data);
+              toast.error(`Save failed (${status}): ${String(detail).slice(0, 120)}`);
+            }
           }}
           onSpeedChange={(newSpeed) => handleSegmentSpeedChange(selectedSegmentIdx, newSpeed)}
           onVolumeChange={(newVol) => handleSegmentVolumeChange(selectedSegmentIdx, newVol)}
