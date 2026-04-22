@@ -67,6 +67,9 @@ const Editor = () => {
   const fileInputRef = useRef(null);
   const audioRef = useRef(null);
   const originalVideoRef = useRef(null);
+  const dubbedVideoRef = useRef(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [videoDuration, setVideoDuration] = useState(0);
 
   const currentLangVoices = OUTPUT_LANGUAGES[targetLanguage] || OUTPUT_LANGUAGES.km;
   const femaleVoices = currentLangVoices.female;
@@ -513,6 +516,26 @@ const Editor = () => {
     return true;
   });
 
+  // Timeline sync: find which segment is currently playing based on video currentTime
+  const activeSegmentIdx = segments.findIndex(s => currentTime >= (s.start || 0) && currentTime < (s.end || 0));
+
+  // Seek the active video (dubbed preferred, else original) to a given time and play
+  const seekToTime = (time, play = true) => {
+    const v = (dubbedVideoRef.current && videoUrl) ? dubbedVideoRef.current : originalVideoRef.current;
+    if (!v) return;
+    try {
+      v.currentTime = Math.max(0, time);
+      if (play) { v.play().catch(() => {}); }
+    } catch (e) { /* ignore */ }
+  };
+
+  // Speaker color palette (must match row border colors)
+  const speakerBgColors = ['bg-cyan-500', 'bg-pink-500', 'bg-amber-500', 'bg-emerald-500', 'bg-purple-500', 'bg-rose-500'];
+  const getSpeakerColor = (speakerId) => {
+    const i = actors.findIndex(a => a.id === speakerId);
+    return speakerBgColors[i >= 0 ? i % speakerBgColors.length : 0];
+  };
+
   const autoProcess = async () => {
     setProcessingMsg("Auto-processing: Detect → Translate → Audio...");
     startProgressPoll();
@@ -745,7 +768,23 @@ const Editor = () => {
             {originalVideoUrl && (
               <div>
                 <label className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider mb-1.5 block">Original Video</label>
-                <video ref={originalVideoRef} src={originalVideoUrl} controls className="w-full rounded-sm bg-black" style={{ maxHeight: '200px' }} data-testid="original-video-preview" />
+                <video ref={originalVideoRef} src={originalVideoUrl} controls
+                  className="w-full rounded-sm bg-black" style={{ maxHeight: '200px' }}
+                  data-testid="original-video-preview"
+                  onTimeUpdate={(e) => setCurrentTime(e.target.currentTime)}
+                  onLoadedMetadata={(e) => setVideoDuration(e.target.duration || 0)} />
+                {segments.length > 0 && videoDuration > 0 && (
+                  <TimelineBar
+                    segments={segments}
+                    duration={videoDuration}
+                    currentTime={currentTime}
+                    activeIdx={activeSegmentIdx}
+                    getSpeakerColor={getSpeakerColor}
+                    onSeek={(t) => seekToTime(t, false)}
+                    onSegmentClick={(idx) => seekToTime(segments[idx].start || 0, true)}
+                    isDark={d}
+                  />
+                )}
               </div>
             )}
 
@@ -862,7 +901,9 @@ const Editor = () => {
               ) : (
                 <>
                   {videoUrl && (
-                    <video src={videoUrl} controls className="w-full rounded-sm bg-black" style={{ maxHeight: '240px' }} data-testid="video-preview" />
+                    <video ref={dubbedVideoRef} src={videoUrl} controls className="w-full rounded-sm bg-black" style={{ maxHeight: '240px' }} data-testid="video-preview"
+                      onTimeUpdate={(e) => setCurrentTime(e.target.currentTime)}
+                      onLoadedMetadata={(e) => setVideoDuration(e.target.duration || videoDuration)} />
                   )}
                 </>
               )}
@@ -1196,7 +1237,7 @@ const Editor = () => {
                     const rowColors = ['border-l-cyan-500/40', 'border-l-pink-500/40', 'border-l-amber-500/40', 'border-l-emerald-500/40', 'border-l-purple-500/40', 'border-l-rose-500/40'];
                     const rowColor = rowColors[speakerIdx >= 0 ? speakerIdx % rowColors.length : 0];
                     return (
-                      <tr key={idx} className={`border-b transition-colors border-l-2 ${rowColor} ${isSelected ? 'bg-cyan-500/5' : ''} ${d?'border-b-zinc-800 hover:bg-zinc-800/50':'border-b-black/5 hover:bg-white'}`}
+                      <tr key={idx} className={`border-b transition-colors border-l-2 ${rowColor} ${isSelected ? 'bg-cyan-500/5' : ''} ${activeSegmentIdx === idx ? (d?'bg-cyan-500/10 ring-1 ring-cyan-500/40':'bg-cyan-50 ring-1 ring-cyan-400/50') : ''} ${d?'border-b-zinc-800 hover:bg-zinc-800/50':'border-b-black/5 hover:bg-white'}`}
                         data-testid={`segment-row-${idx}`}>
                         <td className="px-1 py-2">
                           <input type="checkbox" checked={isSelected} onChange={() => toggleSelect(idx)}
@@ -1211,6 +1252,12 @@ const Editor = () => {
                                 previewingIdx === idx ? 'bg-zinc-100 text-zinc-700 animate-pulse' : 'text-zinc-400 hover:text-zinc-700 hover:bg-zinc-50'
                               }`}>
                               <Play className="w-3 h-3" weight="fill" />
+                            </button>
+                            <button onClick={() => seekToTime(seg.start || 0, true)}
+                              data-testid={`segment-seek-${idx}`}
+                              title="Jump video to this segment"
+                              className="w-6 h-6 rounded-sm flex items-center justify-center transition-all text-zinc-300 hover:text-cyan-600 hover:bg-cyan-50">
+                              <FilmStrip className="w-3 h-3" />
                             </button>
                             <button onClick={() => regenerateSegment(idx)} disabled={regenIdx !== null}
                               data-testid={`segment-regen-${idx}`}
@@ -1385,3 +1432,61 @@ const Editor = () => {
 };
 
 export default Editor;
+
+// TimelineBar — horizontal bar showing segment blocks + playback head + click-to-seek
+const TimelineBar = ({ segments, duration, currentTime, activeIdx, getSpeakerColor, onSeek, onSegmentClick, isDark }) => {
+  const barRef = useRef(null);
+  const handleBarClick = (e) => {
+    if (!barRef.current || !duration) return;
+    const rect = barRef.current.getBoundingClientRect();
+    const pct = (e.clientX - rect.left) / rect.width;
+    const t = Math.max(0, Math.min(duration, pct * duration));
+    onSeek(t);
+  };
+  const pct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  return (
+    <div className="mt-2">
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-[9px] text-zinc-400 uppercase tracking-wider font-semibold">Timeline</span>
+        <span className={`text-[10px] font-mono ${isDark?'text-zinc-400':'text-zinc-500'}`}>
+          {formatTime(currentTime)} / {formatTime(duration)}
+        </span>
+      </div>
+      <div
+        ref={barRef}
+        onClick={handleBarClick}
+        className={`relative w-full h-7 rounded-sm cursor-pointer overflow-hidden ${isDark?'bg-zinc-800':'bg-zinc-100'}`}
+        data-testid="timeline-bar">
+        {/* Segment blocks */}
+        {segments.map((seg, idx) => {
+          const start = ((seg.start || 0) / duration) * 100;
+          const width = (((seg.end || 0) - (seg.start || 0)) / duration) * 100;
+          const isActive = idx === activeIdx;
+          const color = getSpeakerColor(seg.speaker);
+          return (
+            <div
+              key={idx}
+              onClick={(e) => { e.stopPropagation(); onSegmentClick(idx); }}
+              title={`#${idx+1} ${seg.translated || seg.original || ''}`}
+              data-testid={`timeline-block-${idx}`}
+              className={`absolute top-0.5 bottom-0.5 ${color} transition-opacity hover:opacity-100 ${isActive?'opacity-100 ring-1 ring-white':'opacity-60'}`}
+              style={{ left: `${start}%`, width: `${Math.max(0.3, width)}%` }}
+            />
+          );
+        })}
+        {/* Playback head */}
+        <div
+          className="absolute top-0 bottom-0 w-0.5 bg-red-500 pointer-events-none z-10"
+          style={{ left: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+};
+
+const formatTime = (s) => {
+  if (!s || isNaN(s)) return '0:00';
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${sec.toString().padStart(2, '0')}`;
+};
