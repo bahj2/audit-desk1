@@ -15,6 +15,7 @@ import { useAuth, ThemeToggle } from "./AuthContext";
 import { API, GENERATE_TIMEOUT_MS, AUTO_PROCESS_TIMEOUT_MS, PROGRESS_POLL_MS, OUTPUT_LANGUAGES } from "./constants";
 import { StepProgress, ProcessingOverlay } from "./EditorWidgets";
 import VoicePickerModal from "./VoicePickerModal";
+import WaveformTimeline from "./WaveformTimeline";
 
 const useProjectId = () => {
   const location = useLocation();
@@ -536,6 +537,25 @@ const Editor = () => {
     return speakerBgColors[i >= 0 ? i % speakerBgColors.length : 0];
   };
 
+  // Persist a segment timing change (from waveform drag)
+  const handleSegmentResize = async (idx, newStart, newEnd) => {
+    if (idx < 0 || idx >= segments.length) return;
+    const updated = segments.map((s, i) =>
+      i === idx ? { ...s, start: Math.max(0, newStart), end: Math.max(newStart + 0.1, newEnd) } : s
+    );
+    setSegments(updated);
+    try {
+      await axios.patch(
+        `${API}/projects/${projectId}`,
+        { segments: updated },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+    } catch (err) {
+      toast.error("Couldn't save timing change");
+      console.warn("Segment resize save failed:", err.message);
+    }
+  };
+
   const autoProcess = async () => {
     setProcessingMsg("Auto-processing: Detect → Translate → Audio...");
     startProgressPoll();
@@ -784,6 +804,21 @@ const Editor = () => {
                     onSegmentClick={(idx) => seekToTime(segments[idx].start || 0, true)}
                     isDark={d}
                   />
+                )}
+                {segments.length > 0 && (originalVideoUrl || audioUrl) && (
+                  <div className="mt-2">
+                    <WaveformTimeline
+                      audioUrl={audioUrl || originalVideoUrl}
+                      segments={segments}
+                      actors={actors}
+                      activeIdx={activeSegmentIdx}
+                      currentTime={currentTime}
+                      onSeek={(t) => seekToTime(t, false)}
+                      onSegmentClick={(idx) => seekToTime(segments[idx].start || 0, true)}
+                      onSegmentResize={handleSegmentResize}
+                      isDark={d}
+                    />
+                  </div>
                 )}
               </div>
             )}
