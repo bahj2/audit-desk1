@@ -16,6 +16,7 @@ import { API, GENERATE_TIMEOUT_MS, AUTO_PROCESS_TIMEOUT_MS, PROGRESS_POLL_MS, OU
 import { StepProgress, ProcessingOverlay } from "./EditorWidgets";
 import VoicePickerModal from "./VoicePickerModal";
 import WaveformTimeline from "./WaveformTimeline";
+import SegmentPropertiesPanel from "./SegmentPropertiesPanel";
 
 const useProjectId = () => {
   const location = useLocation();
@@ -71,6 +72,7 @@ const Editor = () => {
   const dubbedVideoRef = useRef(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
+  const [selectedSegmentIdx, setSelectedSegmentIdx] = useState(null);
 
   const currentLangVoices = OUTPUT_LANGUAGES[targetLanguage] || OUTPUT_LANGUAGES.km;
   const femaleVoices = currentLangVoices.female;
@@ -420,14 +422,61 @@ const Editor = () => {
     } catch (e) { toast.error(e.response?.data?.detail || "Merge failed"); }
   };
 
-  const splitSegment = async (idx) => {
+  const splitSegment = async (idx, splitTime = null) => {
     try {
+      const payload = { segment_id: idx };
+      if (splitTime != null) payload.split_time = splitTime;
       const r = await axios.post(`${API}/projects/${projectId}/split-segment`,
-        { segment_id: idx },
+        payload,
         { headers: { Authorization: `Bearer ${token}` } });
       setSegments(r.data.segments || []);
       toast.success("Segment split!");
     } catch (e) { toast.error(e.response?.data?.detail || "Split failed"); }
+  };
+
+  // Split the active segment (at the video's current playhead position)
+  const splitSegmentAtPlayhead = async () => {
+    const idx = activeSegmentIdx >= 0 ? activeSegmentIdx : selectedSegmentIdx;
+    if (idx == null || idx < 0 || idx >= segments.length) {
+      toast.error("Play the video to a segment first, then split");
+      return;
+    }
+    const seg = segments[idx];
+    const ph = currentTime;
+    if (ph <= (seg.start || 0) + 0.1 || ph >= (seg.end || 0) - 0.1) {
+      toast.error("Move the playhead inside the segment (not too close to edges)");
+      return;
+    }
+    await splitSegment(idx, ph);
+  };
+
+  // Delete a segment
+  const deleteSegmentAction = async (idx) => {
+    if (idx < 0 || idx >= segments.length) return;
+    if (!window.confirm(`Delete segment ${idx + 1}?`)) return;
+    const newSegs = segments.filter((_, i) => i !== idx).map((s, i) => ({ ...s, id: i }));
+    setSegments(newSegs);
+    if (selectedSegmentIdx === idx) setSelectedSegmentIdx(null);
+    else if (selectedSegmentIdx > idx) setSelectedSegmentIdx(selectedSegmentIdx - 1);
+    try {
+      await axios.patch(`${API}/projects/${projectId}`, { segments: newSegs },
+        { headers: { Authorization: `Bearer ${token}` } });
+      toast.success("Segment deleted");
+    } catch (e) { toast.error("Delete failed"); }
+  };
+
+  // Upload custom voice for a specific segment (used by properties panel)
+  const uploadCustomForSegment = async (idx, file) => {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const r = await axios.post(`${API}/projects/${projectId}/upload-segment-audio?segment_id=${idx}`, fd,
+        { headers: { Authorization: `Bearer ${token}`, "Content-Type": "multipart/form-data" } });
+      // Backend returns {audio_path, segment_id} — patch locally
+      setSegments((prev) => prev.map((s, i) => (i === idx ? { ...s, custom_audio: r.data.audio_path } : s)));
+      toast.success("Custom voice uploaded");
+    } catch (e) { toast.error(e.response?.data?.detail || "Upload failed"); }
   };
 
   const [regenIdx, setRegenIdx] = useState(null);
@@ -788,11 +837,23 @@ const Editor = () => {
             {originalVideoUrl && (
               <div>
                 <label className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider mb-1.5 block">Original Video</label>
-                <video ref={originalVideoRef} src={originalVideoUrl} controls
-                  className="w-full rounded-sm bg-black" style={{ maxHeight: '200px' }}
-                  data-testid="original-video-preview"
-                  onTimeUpdate={(e) => setCurrentTime(e.target.currentTime)}
-                  onLoadedMetadata={(e) => setVideoDuration(e.target.duration || 0)} />
+                <div className="relative">
+                  <video ref={originalVideoRef} src={originalVideoUrl} controls
+                    className="w-full rounded-sm bg-black" style={{ maxHeight: '200px' }}
+                    data-testid="original-video-preview"
+                    onTimeUpdate={(e) => setCurrentTime(e.target.currentTime)}
+                    onLoadedMetadata={(e) => setVideoDuration(e.target.duration || 0)} />
+                  {activeSegmentIdx >= 0 && segments[activeSegmentIdx] && (segments[activeSegmentIdx].translated || segments[activeSegmentIdx].original) && (
+                    <div
+                      className="pointer-events-none absolute left-0 right-0 bottom-8 flex justify-center px-3"
+                      data-testid="subtitle-overlay"
+                    >
+                      <div className="bg-black/70 text-white text-sm md:text-base font-medium px-3 py-1 rounded-sm shadow-lg max-w-[90%] text-center leading-snug backdrop-blur-sm">
+                        {segments[activeSegmentIdx].translated || segments[activeSegmentIdx].original}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 {segments.length > 0 && videoDuration > 0 && (
                   <TimelineBar
                     segments={segments}
@@ -801,7 +862,7 @@ const Editor = () => {
                     activeIdx={activeSegmentIdx}
                     getSpeakerColor={getSpeakerColor}
                     onSeek={(t) => seekToTime(t, false)}
-                    onSegmentClick={(idx) => seekToTime(segments[idx].start || 0, true)}
+                    onSegmentClick={(idx) => { setSelectedSegmentIdx(idx); seekToTime(segments[idx].start || 0, true); }}
                     isDark={d}
                   />
                 )}
@@ -814,10 +875,27 @@ const Editor = () => {
                       activeIdx={activeSegmentIdx}
                       currentTime={currentTime}
                       onSeek={(t) => seekToTime(t, false)}
-                      onSegmentClick={(idx) => seekToTime(segments[idx].start || 0, true)}
+                      onSegmentClick={(idx) => { setSelectedSegmentIdx(idx); seekToTime(segments[idx].start || 0, true); }}
                       onSegmentResize={handleSegmentResize}
                       isDark={d}
                     />
+                    <div className="mt-2 flex items-center gap-1.5">
+                      <button
+                        onClick={splitSegmentAtPlayhead}
+                        disabled={activeSegmentIdx < 0}
+                        data-testid="split-playhead-btn"
+                        className={`px-2.5 py-1.5 rounded-sm text-[11px] font-medium transition-all flex items-center gap-1.5 ${d?'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/40':'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'} disabled:opacity-40`}
+                        title="Split active segment at video playhead"
+                      >
+                        <Scissors className="w-3 h-3" weight="bold" />
+                        Split at playhead
+                      </button>
+                      {activeSegmentIdx >= 0 && (
+                        <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>
+                          → Segment {activeSegmentIdx + 1} active
+                        </span>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1272,7 +1350,8 @@ const Editor = () => {
                     const rowColors = ['border-l-cyan-500/40', 'border-l-pink-500/40', 'border-l-amber-500/40', 'border-l-emerald-500/40', 'border-l-purple-500/40', 'border-l-rose-500/40'];
                     const rowColor = rowColors[speakerIdx >= 0 ? speakerIdx % rowColors.length : 0];
                     return (
-                      <tr key={idx} className={`border-b transition-colors border-l-2 ${rowColor} ${isSelected ? 'bg-cyan-500/5' : ''} ${activeSegmentIdx === idx ? (d?'bg-cyan-500/10 ring-1 ring-cyan-500/40':'bg-cyan-50 ring-1 ring-cyan-400/50') : ''} ${d?'border-b-zinc-800 hover:bg-zinc-800/50':'border-b-black/5 hover:bg-white'}`}
+                      <tr key={idx} className={`border-b transition-colors border-l-2 ${rowColor} ${isSelected ? 'bg-cyan-500/5' : ''} ${selectedSegmentIdx === idx ? (d?'bg-cyan-500/15 ring-1 ring-cyan-500/60':'bg-cyan-100/50 ring-1 ring-cyan-500/60') : (activeSegmentIdx === idx ? (d?'bg-cyan-500/10 ring-1 ring-cyan-500/40':'bg-cyan-50 ring-1 ring-cyan-400/50') : '')} ${d?'border-b-zinc-800 hover:bg-zinc-800/50':'border-b-black/5 hover:bg-white'}`}
+                        onDoubleClick={() => setSelectedSegmentIdx(idx)}
                         data-testid={`segment-row-${idx}`}>
                         <td className="px-1 py-2">
                           <input type="checkbox" checked={isSelected} onChange={() => toggleSelect(idx)}
@@ -1462,6 +1541,57 @@ const Editor = () => {
         isDark={d}
         token={token}
       />
+
+      {selectedSegmentIdx != null && segments[selectedSegmentIdx] && (
+        <SegmentPropertiesPanel
+          segment={segments[selectedSegmentIdx]}
+          segmentIdx={selectedSegmentIdx}
+          totalSegments={segments.length}
+          actors={actors}
+          speakerLabel={actors.find(a => a.id === segments[selectedSegmentIdx].speaker)?.id || segments[selectedSegmentIdx].speaker}
+          voiceLabel={actors.find(a => a.id === segments[selectedSegmentIdx].speaker)?.voice || "Auto (default)"}
+          onClose={() => setSelectedSegmentIdx(null)}
+          onTextChange={(newText) => {
+            setSegments(prev => prev.map((s, i) => i === selectedSegmentIdx ? { ...s, translated: newText } : s));
+          }}
+          onTextSave={async () => {
+            try {
+              await axios.patch(`${API}/projects/${projectId}`,
+                { segments },
+                { headers: { Authorization: `Bearer ${token}` } });
+              toast.success("Saved", { duration: 1500 });
+            } catch (e) { toast.error("Save failed"); }
+          }}
+          onSeekToSegment={() => seekToTime(segments[selectedSegmentIdx].start || 0, true)}
+          onPlayPreview={() => previewLine(selectedSegmentIdx)}
+          onRegenerate={() => regenerateSegment(selectedSegmentIdx)}
+          onUploadCustom={(file) => uploadCustomForSegment(selectedSegmentIdx, file)}
+          onSplitHere={async () => {
+            const seg = segments[selectedSegmentIdx];
+            const ph = currentTime;
+            if (ph > (seg.start || 0) + 0.1 && ph < (seg.end || 0) - 0.1) {
+              await splitSegment(selectedSegmentIdx, ph);
+            } else {
+              await splitSegment(selectedSegmentIdx);
+            }
+          }}
+          onDelete={() => deleteSegmentAction(selectedSegmentIdx)}
+          onNavigate={(dir) => {
+            const next = dir === "next" ? selectedSegmentIdx + 1 : selectedSegmentIdx - 1;
+            if (next >= 0 && next < segments.length) {
+              setSelectedSegmentIdx(next);
+              seekToTime(segments[next].start || 0, false);
+            }
+          }}
+          onOpenVoicePicker={() => {
+            setVoicePickerActorId(segments[selectedSegmentIdx].speaker || "");
+            setVoicePickerOpen(true);
+          }}
+          previewPlaying={previewingIdx === selectedSegmentIdx}
+          regenerating={regenIdx === selectedSegmentIdx}
+          isDark={d}
+        />
+      )}
     </div>
   );
 };

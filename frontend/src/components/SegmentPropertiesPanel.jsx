@@ -1,0 +1,399 @@
+import { useRef, useEffect } from "react";
+import {
+  X, Play, ArrowClockwise, Microphone, Scissors, Trash,
+  CaretLeft, CaretRight, ClockCounterClockwise,
+} from "@phosphor-icons/react";
+
+/**
+ * SegmentPropertiesPanel — Kapwing-style right sidebar for editing a single segment.
+ *
+ * Shows when a segment is selected (by clicking in table, timeline, or waveform).
+ * Contains: big textarea for translated text, voice picker, speed, custom voice upload.
+ *
+ * Props (all required unless marked optional):
+ *   segment: object — the segment being edited
+ *   segmentIdx: number — its index in segments[]
+ *   totalSegments: number — total count for prev/next nav
+ *   actors: array — for speaker color mapping
+ *   onClose: () => void
+ *   onTextChange: (newText: string) => void       — live, not persisted
+ *   onTextSave: () => void                         — persist on blur/Ctrl+S
+ *   onSeekToSegment: () => void                    — jump video here
+ *   onPlayPreview: () => void                      — preview generated audio
+ *   onRegenerate: () => void                       — regenerate this segment's audio
+ *   onUploadCustom: (file: File) => void           — upload custom voice
+ *   onSplitHere: () => void                        — split at video playhead
+ *   onDelete: () => void                           — delete this segment
+ *   onNavigate: (direction: 'prev'|'next') => void — prev/next segment
+ *   onOpenVoicePicker: () => void                  — open voice picker modal
+ *   previewPlaying: boolean
+ *   regenerating: boolean
+ *   isDark: boolean
+ *   // context pass-through
+ *   speakerLabel?: string
+ *   voiceLabel?: string
+ */
+const SegmentPropertiesPanel = ({
+  segment,
+  segmentIdx,
+  totalSegments,
+  actors = [],
+  onClose,
+  onTextChange,
+  onTextSave,
+  onSeekToSegment,
+  onPlayPreview,
+  onRegenerate,
+  onUploadCustom,
+  onSplitHere,
+  onDelete,
+  onNavigate,
+  onOpenVoicePicker,
+  previewPlaying,
+  regenerating,
+  isDark,
+  speakerLabel,
+  voiceLabel,
+}) => {
+  const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  // Focus textarea when segment changes
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.focus();
+      // Auto-grow to content
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height = `${Math.min(400, textareaRef.current.scrollHeight)}px`;
+    }
+  }, [segmentIdx, segment?.translated]);
+
+  // Keyboard shortcuts inside the panel
+  const handleKeyDown = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+      e.preventDefault();
+      onTextSave && onTextSave();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose && onClose();
+      return;
+    }
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      onTextSave && onTextSave();
+      onNavigate && onNavigate("next");
+      return;
+    }
+  };
+
+  const autoResize = (e) => {
+    e.target.style.height = "auto";
+    e.target.style.height = `${Math.min(400, e.target.scrollHeight)}px`;
+  };
+
+  if (!segment) return null;
+
+  const speakerColor =
+    ["#06b6d4", "#ec4899", "#f59e0b", "#10b981", "#a855f7", "#f43f5e"][
+      Math.max(0, actors.findIndex((a) => a.id === segment.speaker)) %
+        6
+    ];
+
+  const fmt = (s) => {
+    if (s == null || isNaN(s)) return "0:00";
+    const m = Math.floor(s / 60);
+    const sec = Math.floor(s % 60);
+    const t = (s % 1).toFixed(1).slice(2);
+    return `${m}:${sec.toString().padStart(2, "0")}.${t || "0"}`;
+  };
+
+  return (
+    <aside
+      className={`fixed right-0 top-0 h-screen w-[380px] max-w-[90vw] z-40 shadow-2xl flex flex-col border-l ${
+        isDark
+          ? "bg-zinc-950 border-zinc-800 text-zinc-100"
+          : "bg-white border-black/10 text-zinc-900"
+      }`}
+      data-testid="segment-properties-panel"
+    >
+      {/* Header */}
+      <div
+        className={`flex items-center justify-between px-4 py-3 border-b ${
+          isDark ? "border-zinc-800" : "border-black/10"
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          <div
+            className="w-2 h-2 rounded-full"
+            style={{ backgroundColor: speakerColor }}
+          />
+          <span className="text-xs font-semibold">
+            Segment {segmentIdx + 1} / {totalSegments}
+          </span>
+          <span className={`text-[10px] ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
+            {speakerLabel || segment.speaker || "No speaker"}
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => onNavigate && onNavigate("prev")}
+            disabled={segmentIdx <= 0}
+            className={`w-7 h-7 rounded-sm flex items-center justify-center ${
+              isDark ? "hover:bg-zinc-800" : "hover:bg-zinc-100"
+            } disabled:opacity-30`}
+            title="Previous segment (↑)"
+            data-testid="panel-prev-btn"
+          >
+            <CaretLeft className="w-3.5 h-3.5" weight="bold" />
+          </button>
+          <button
+            onClick={() => onNavigate && onNavigate("next")}
+            disabled={segmentIdx >= totalSegments - 1}
+            className={`w-7 h-7 rounded-sm flex items-center justify-center ${
+              isDark ? "hover:bg-zinc-800" : "hover:bg-zinc-100"
+            } disabled:opacity-30`}
+            title="Next segment (↓)"
+            data-testid="panel-next-btn"
+          >
+            <CaretRight className="w-3.5 h-3.5" weight="bold" />
+          </button>
+          <button
+            onClick={onClose}
+            className={`w-7 h-7 rounded-sm flex items-center justify-center ${
+              isDark ? "hover:bg-zinc-800 text-zinc-400" : "hover:bg-zinc-100 text-zinc-500"
+            }`}
+            title="Close (Esc)"
+            data-testid="panel-close-btn"
+          >
+            <X className="w-3.5 h-3.5" weight="bold" />
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable body */}
+      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        {/* Timestamp row */}
+        <div className="flex items-center justify-between text-[11px] font-mono">
+          <button
+            onClick={onSeekToSegment}
+            className={`px-2 py-1 rounded-sm transition-colors ${
+              isDark
+                ? "bg-zinc-800 hover:bg-zinc-700 text-cyan-400"
+                : "bg-zinc-100 hover:bg-zinc-200 text-cyan-700"
+            }`}
+            title="Jump video here"
+            data-testid="panel-seek-btn"
+          >
+            ⏱ {fmt(segment.start)} → {fmt(segment.end)}
+          </button>
+          <span className={`text-[10px] ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
+            {((segment.end || 0) - (segment.start || 0)).toFixed(1)}s
+          </span>
+        </div>
+
+        {/* Original text (read-only) */}
+        {segment.original && (
+          <div>
+            <label
+              className={`text-[10px] uppercase tracking-wider font-semibold block mb-1 ${
+                isDark ? "text-zinc-500" : "text-zinc-400"
+              }`}
+            >
+              Original
+            </label>
+            <div
+              className={`text-xs px-2.5 py-2 rounded-sm ${
+                isDark ? "bg-zinc-900 text-zinc-300" : "bg-zinc-50 text-zinc-600"
+              }`}
+            >
+              {segment.original}
+            </div>
+          </div>
+        )}
+
+        {/* Translated text (editable, auto-grow) */}
+        <div>
+          <label
+            className={`text-[10px] uppercase tracking-wider font-semibold block mb-1 ${
+              isDark ? "text-zinc-400" : "text-zinc-500"
+            }`}
+          >
+            Translation
+            <span className="ml-2 text-[9px] normal-case font-normal opacity-60">
+              (Ctrl+S save, Ctrl+Enter save+next, Esc close)
+            </span>
+          </label>
+          <textarea
+            ref={textareaRef}
+            value={segment.translated || ""}
+            onChange={(e) => {
+              onTextChange && onTextChange(e.target.value);
+              autoResize(e);
+            }}
+            onBlur={() => onTextSave && onTextSave()}
+            onKeyDown={handleKeyDown}
+            placeholder="Enter translated text…"
+            rows={3}
+            className={`w-full px-3 py-2 rounded-sm border text-sm resize-none focus:outline-none focus:ring-2 focus:ring-cyan-500/40 ${
+              isDark
+                ? "bg-zinc-900 border-zinc-800 text-zinc-100 placeholder-zinc-600"
+                : "bg-white border-black/10 text-zinc-900 placeholder-zinc-400"
+            }`}
+            data-testid="panel-translation-textarea"
+            style={{ minHeight: 72 }}
+          />
+        </div>
+
+        {/* Voice selection */}
+        <div>
+          <label
+            className={`text-[10px] uppercase tracking-wider font-semibold block mb-1 ${
+              isDark ? "text-zinc-400" : "text-zinc-500"
+            }`}
+          >
+            Voice
+          </label>
+          <button
+            onClick={onOpenVoicePicker}
+            className={`w-full px-3 py-2 rounded-sm border text-sm text-left flex items-center justify-between transition-colors ${
+              isDark
+                ? "bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-100"
+                : "bg-white border-black/10 hover:bg-zinc-50 text-zinc-900"
+            }`}
+            data-testid="panel-voice-picker-btn"
+          >
+            <span>{voiceLabel || "Auto (default voice)"}</span>
+            <CaretRight className="w-3 h-3 opacity-50" />
+          </button>
+          {segment.custom_audio && (
+            <div
+              className={`mt-1.5 text-[10px] flex items-center gap-1 ${
+                isDark ? "text-emerald-400" : "text-emerald-600"
+              }`}
+            >
+              <Microphone className="w-3 h-3" weight="fill" />
+              Custom voice uploaded for this segment
+            </div>
+          )}
+        </div>
+
+        {/* Audio controls */}
+        <div
+          className={`grid grid-cols-2 gap-2 pt-2 border-t ${
+            isDark ? "border-zinc-800" : "border-black/10"
+          }`}
+        >
+          <button
+            onClick={onPlayPreview}
+            disabled={previewPlaying}
+            className={`px-2 py-2 rounded-sm border text-xs font-medium transition-colors flex items-center justify-center gap-1.5 ${
+              isDark
+                ? "bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-100"
+                : "bg-white border-black/10 hover:bg-zinc-50 text-zinc-900"
+            } disabled:opacity-50`}
+            data-testid="panel-preview-btn"
+          >
+            <Play className="w-3.5 h-3.5" weight="fill" />
+            {previewPlaying ? "Playing…" : "Preview"}
+          </button>
+          <button
+            onClick={onRegenerate}
+            disabled={regenerating}
+            className={`px-2 py-2 rounded-sm border text-xs font-medium transition-colors flex items-center justify-center gap-1.5 ${
+              isDark
+                ? "bg-cyan-500/10 border-cyan-500/40 hover:bg-cyan-500/20 text-cyan-400"
+                : "bg-cyan-50 border-cyan-200 hover:bg-cyan-100 text-cyan-700"
+            } disabled:opacity-50`}
+            data-testid="panel-regenerate-btn"
+          >
+            <ArrowClockwise
+              className={`w-3.5 h-3.5 ${regenerating ? "animate-spin" : ""}`}
+              weight="bold"
+            />
+            {regenerating ? "…" : "Regenerate"}
+          </button>
+
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className={`col-span-2 px-2 py-2 rounded-sm border text-xs font-medium transition-colors flex items-center justify-center gap-1.5 ${
+              isDark
+                ? "bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-100"
+                : "bg-white border-black/10 hover:bg-zinc-50 text-zinc-900"
+            }`}
+            data-testid="panel-upload-btn"
+          >
+            <Microphone className="w-3.5 h-3.5" />
+            {segment.custom_audio ? "Replace custom voice" : "Upload custom voice"}
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files && e.target.files[0];
+              if (file && onUploadCustom) onUploadCustom(file);
+              e.target.value = "";
+            }}
+          />
+        </div>
+
+        {/* Timeline tools */}
+        <div
+          className={`pt-2 border-t ${
+            isDark ? "border-zinc-800" : "border-black/10"
+          }`}
+        >
+          <div
+            className={`text-[10px] uppercase tracking-wider font-semibold mb-2 ${
+              isDark ? "text-zinc-500" : "text-zinc-400"
+            }`}
+          >
+            Timeline Tools
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              onClick={onSplitHere}
+              className={`px-2 py-2 rounded-sm border text-xs font-medium transition-colors flex items-center justify-center gap-1.5 ${
+                isDark
+                  ? "bg-amber-500/10 border-amber-500/40 hover:bg-amber-500/20 text-amber-400"
+                  : "bg-amber-50 border-amber-200 hover:bg-amber-100 text-amber-700"
+              }`}
+              title="Split this segment at the current video playhead"
+              data-testid="panel-split-btn"
+            >
+              <Scissors className="w-3.5 h-3.5" weight="bold" />
+              Split at playhead
+            </button>
+            <button
+              onClick={onDelete}
+              className={`px-2 py-2 rounded-sm border text-xs font-medium transition-colors flex items-center justify-center gap-1.5 ${
+                isDark
+                  ? "bg-rose-500/10 border-rose-500/40 hover:bg-rose-500/20 text-rose-400"
+                  : "bg-rose-50 border-rose-200 hover:bg-rose-100 text-rose-700"
+              }`}
+              data-testid="panel-delete-btn"
+            >
+              <Trash className="w-3.5 h-3.5" weight="bold" />
+              Delete
+            </button>
+          </div>
+        </div>
+
+        {/* Hints */}
+        <div
+          className={`text-[10px] flex items-start gap-1.5 pt-2 ${
+            isDark ? "text-zinc-500" : "text-zinc-400"
+          }`}
+        >
+          <ClockCounterClockwise className="w-3 h-3 mt-0.5 flex-shrink-0" />
+          <span>Timing changes from the waveform auto-save. Use the waveform to drag segment edges, or split here at the current video position.</span>
+        </div>
+      </div>
+    </aside>
+  );
+};
+
+export default SegmentPropertiesPanel;
