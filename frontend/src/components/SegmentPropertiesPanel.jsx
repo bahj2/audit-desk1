@@ -58,6 +58,7 @@ const SegmentPropertiesPanel = ({
   isDark,
   speakerLabel,
   voiceLabel,
+  voiceProvider,
 }) => {
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -327,8 +328,34 @@ const SegmentPropertiesPanel = ({
             }`}
             data-testid="panel-voice-picker-btn"
           >
-            <span>{voiceLabel || "Auto (default voice)"}</span>
-            <CaretRight className="w-3 h-3 opacity-50" />
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              {voiceProvider === "gemini" && (
+                <span
+                  data-testid="panel-voice-provider-badge"
+                  className={`text-[8px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                    isDark ? "bg-purple-500/20 text-purple-300" : "bg-purple-100 text-purple-700"
+                  }`}
+                >
+                  GEMINI
+                </span>
+              )}
+              {voiceProvider === "gcloud" && (
+                <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                  isDark ? "bg-amber-500/20 text-amber-300" : "bg-amber-100 text-amber-700"
+                }`}>
+                  GOOGLE
+                </span>
+              )}
+              {(!voiceProvider || voiceProvider === "edge") && (
+                <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                  isDark ? "bg-emerald-500/20 text-emerald-300" : "bg-emerald-100 text-emerald-700"
+                }`}>
+                  EDGE
+                </span>
+              )}
+              <span className="truncate">{voiceLabel || "Auto (default voice)"}</span>
+            </div>
+            <CaretRight className="w-3 h-3 opacity-50 shrink-0" />
           </button>
           {segment.custom_audio && (
             <div

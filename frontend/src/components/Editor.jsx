@@ -340,7 +340,7 @@ const Editor = () => {
       try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
       toast.success(`Google Voice: ${voiceData.voiceName}`);
     } else if (voiceData.provider === "gemini") {
-      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gemini", gemini_voice: voiceData.voiceId, gcloud_voice: null, gcloud_language: null } : a);
+      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gemini", gemini_voice: voiceData.voiceId, gemini_voice_display: voiceData.voiceName, gcloud_voice: null, gcloud_language: null } : a);
       setActors(updated);
       try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
       toast.success(`Gemini Voice: ${voiceData.voiceName}`);
@@ -1866,7 +1866,17 @@ const Editor = () => {
           totalSegments={segments.length}
           actors={actors}
           speakerLabel={actors.find(a => a.id === segments[selectedSegmentIdx].speaker)?.id || segments[selectedSegmentIdx].speaker}
-          voiceLabel={actors.find(a => a.id === segments[selectedSegmentIdx].speaker)?.voice || "Auto (default)"}
+          voiceLabel={(() => {
+            const a = actors.find(a => a.id === segments[selectedSegmentIdx].speaker);
+            if (!a) return "Auto (default)";
+            if (a.tts_provider === "gemini") return a.gemini_voice_display || a.gemini_voice || "Gemini voice";
+            if (a.tts_provider === "gcloud") return a.gcloud_voice || "Google voice";
+            return a.voice || "Auto (default)";
+          })()}
+          voiceProvider={(() => {
+            const a = actors.find(a => a.id === segments[selectedSegmentIdx].speaker);
+            return a?.tts_provider || "edge";
+          })()}
           onClose={() => setSelectedSegmentIdx(null)}
           onTextChange={(newText) => {
             setSegments(prev => prev.map((s, i) => i === selectedSegmentIdx ? { ...s, translated: newText } : s));
