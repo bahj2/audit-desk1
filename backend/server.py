@@ -2647,7 +2647,7 @@ async def synthesize_gemini_tts(text: str, voice_name: str) -> bytes:
 
     client = genai.Client(api_key=GEMINI_TTS_API_KEY)
     response = client.models.generate_content(
-        model='gemini-2.5-flash-preview-tts',
+        model='gemini-3.1-flash-tts-preview',
         contents=text,
         config=gtypes.GenerateContentConfig(
             response_modalities=['AUDIO'],
