@@ -950,21 +950,29 @@ const Editor = () => {
     const text = seg?.translated || seg?.original;
     if (!text) { toast.error("No text to preview"); return; }
     setPreviewingIdx(idx);
-    // Use regenerate-segment in RAW mode — honours Gemini/Edge voice assignment
-    // AND skips speed-fit and DB write. You hear exactly what the voice sounds like.
+    // Default: auto-save the generated audio (raw=false → DB-persisted audio_path).
+    // User was explicit: "If it generates, please save it." So Preview is now
+    // "Generate + Save + Play" rather than "Generate, play, discard".
+    // If the user wants to hear different voice/settings WITHOUT saving, they
+    // can preview from the Voice picker's ▶ buttons (those are per-voice-file only).
     try {
       const r = await axios.post(
-        `${API}/projects/${projectId}/regenerate-segment/${idx}?raw=true&speed=${ttsSpeed}`,
+        `${API}/projects/${projectId}/regenerate-segment/${idx}?speed=${ttsSpeed}`,
         null,
-        { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob', timeout: 30000 }
+        { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob', timeout: 90000 }
       );
+      // Refresh segment from server so audio_path + "Saved ✓" indicator update
+      try {
+        const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
+        if (p.data?.segments) setSegments(p.data.segments);
+      } catch { /* noop */ }
       const url = URL.createObjectURL(r.data);
       const audio = new Audio(url);
       audio.onended = () => { setPreviewingIdx(null); URL.revokeObjectURL(url); };
       audio.play();
-    } catch {
-      // Fallback to Edge-only preview (older endpoint) so Preview still works
-      // if the segment has no translation yet.
+      toast.success(`Saved ✓  Segment ${idx + 1}`, { duration: 1500 });
+    } catch (e) {
+      // Fallback: Edge preview (no save) if clone/Gemini fails
       try {
         const r = await axios.post(`${API}/projects/${projectId}/preview-tts`,
           { text, gender: seg.gender || 'female', speed: ttsSpeed },
@@ -974,8 +982,9 @@ const Editor = () => {
         const audio = new Audio(url);
         audio.onended = () => { setPreviewingIdx(null); URL.revokeObjectURL(url); };
         audio.play();
+        toast.info("Preview-only fallback (not saved)", { duration: 2000 });
       } catch {
-        toast.error("Preview failed");
+        toast.error(e.response?.data?.detail || "Preview failed");
         setPreviewingIdx(null);
       }
     }
