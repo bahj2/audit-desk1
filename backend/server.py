@@ -673,20 +673,45 @@ def extract_background_audio(video_path: str, project_id: str = None) -> bytes:
         return None
 
 
-def mix_with_background(dubbed_audio: 'AudioSegment', bg_audio_bytes: bytes, bg_volume: int = -12) -> 'AudioSegment':
+def mix_with_background(dubbed_audio: 'AudioSegment', bg_audio_bytes: bytes, bg_volume: int = -12,
+                        duck_segments=None, duck_db: int = -12, duck_fade_ms: int = 120) -> 'AudioSegment':
     """Mix dubbed TTS audio with background audio (original music/sfx).
-    bg_volume: how much to reduce background volume in dB (negative = quieter)."""
+
+    bg_volume: how much to reduce background volume in dB (negative = quieter).
+    duck_segments: optional list of (start_sec, end_sec) tuples where voice is speaking.
+        When provided, bg music is lowered by an additional `duck_db` during those windows
+        with a small fade in/out so voice "pops" over the music (cinema-style ducking).
+    """
     import io
     from pydub import AudioSegment as AS
     try:
         bg = AS.from_file(io.BytesIO(bg_audio_bytes), format="wav")
-        # Lower background volume to not overpower TTS voices
+        # Lower background volume globally so it never overpowers TTS voices
         bg = bg + bg_volume
         # Match length
         if len(bg) > len(dubbed_audio):
             bg = bg[:len(dubbed_audio)]
         elif len(bg) < len(dubbed_audio):
             bg = bg + AS.silent(duration=len(dubbed_audio) - len(bg))
+
+        # Apply voice-ducking: lower bg music further during speech windows
+        if duck_segments:
+            total_ms = len(bg)
+            for start_sec, end_sec in duck_segments:
+                s_ms = max(0, int(start_sec * 1000) - duck_fade_ms)
+                e_ms = min(total_ms, int(end_sec * 1000) + duck_fade_ms)
+                if e_ms <= s_ms:
+                    continue
+                # Segment of bg that overlaps the speech
+                pre = bg[:s_ms]
+                window = bg[s_ms:e_ms] + duck_db
+                post = bg[e_ms:]
+                # Small crossfade at boundaries so ducking isn't a hard click
+                fade = min(duck_fade_ms, len(window) // 4) if len(window) > 50 else 0
+                if fade > 0:
+                    window = window.fade_in(fade).fade_out(fade)
+                bg = pre + window + post
+
         # Mix
         return dubbed_audio.overlay(bg)
     except Exception as e:
@@ -2013,7 +2038,7 @@ async def get_bg_audio(project_id: str, authorization: str = Header(None)):
 
 
 @api_router.post("/projects/{project_id}/generate-audio-segments")
-async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_volume: int = Query(0), voice_volume: int = Query(100), authorization: str = Header(None)):
+async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_volume: int = Query(0), voice_volume: int = Query(100), voice_duck: bool = Query(True), authorization: str = Header(None)):
     import time
     import io
     from pydub import AudioSegment
@@ -2028,15 +2053,15 @@ async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_vol
 
     # Run in background if: many segments OR Demucs needed (bg_volume > 0 adds ~2min)
     if len(segments) > 100 or (bg_volume > 0 and project.get("file_type") == "video"):
-        asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume, voice_volume))
+        asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck))
         return {"status": "processing", "message": f"Generating audio for {len(segments)} segments in background. Check progress bar."}
 
-    return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume)
+    return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck)
 
-async def _generate_audio_background(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100):
+async def _generate_audio_background(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True):
     """Background audio generation for long videos or when Demucs is needed."""
     try:
-        await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume)
+        await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck)
         queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}
     except Exception as e:
         logger.error(f"Background audio generation failed: {e}")
@@ -2046,7 +2071,7 @@ async def _generate_audio_background(project_id, project, segments, speed, user,
             {"$set": {"status": "error", "updated_at": datetime.now(timezone.utc).isoformat()}}
         )
 
-async def _generate_audio_sync(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100):
+async def _generate_audio_sync(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True):
     import io
     from pydub import AudioSegment
     import edge_tts
@@ -2287,8 +2312,17 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     # 100% = 0dB (full), 50% = -10dB, 25% = -20dB, 10% = -30dB
                     import math
                     db_reduction = 0 if bg_volume >= 100 else int(-40 * (1 - bg_volume / 100))
-                    logger.info(f"Mixing background at {bg_volume}% ({db_reduction}dB)...")
-                    combined = mix_with_background(combined, bg_bytes, bg_volume=db_reduction)
+                    # Voice-ducking: lower music by -12dB during each speech segment so voice pops
+                    duck_ranges = None
+                    if voice_duck:
+                        duck_ranges = [
+                            (float(s.get("start", 0) or 0), float(s.get("end", 0) or 0))
+                            for s in segments
+                            if (s.get("end", 0) or 0) > (s.get("start", 0) or 0)
+                        ]
+                    logger.info(f"Mixing background at {bg_volume}% ({db_reduction}dB), duck={'ON' if voice_duck else 'OFF'}...")
+                    combined = mix_with_background(combined, bg_bytes, bg_volume=db_reduction,
+                                                   duck_segments=duck_ranges, duck_db=-12)
                     logger.info("Background music mixed successfully")
             except Exception as e:
                 logger.warning(f"Background audio extraction/mixing failed, continuing without: {e}")
@@ -2923,7 +2957,7 @@ async def synthesize_gemini_tts(text: str, voice_name: str) -> bytes:
 
 # Auto-process: transcribe + translate + generate audio in one call
 @api_router.post("/projects/{project_id}/auto-process")
-async def auto_process(project_id: str, speed: int = Query(2), target_language: str = Query("km"), bg_volume: int = Query(0), voice_volume: int = Query(100), authorization: str = Header(None)):
+async def auto_process(project_id: str, speed: int = Query(2), target_language: str = Query("km"), bg_volume: int = Query(0), voice_volume: int = Query(100), voice_duck: bool = Query(True), authorization: str = Header(None)):
     from emergentintegrations.llm.openai import OpenAISpeechToText
     from emergentintegrations.llm.chat import LlmChat, UserMessage
     
@@ -2967,7 +3001,7 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
             if project.get("status") == "translated":
                 queue_status[project_id].update({"step": "generating_audio", "progress": 2, "total": 3})
                 segments = project.get("segments", [])
-                await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume)
+                await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck)
                 project = await db.projects.find_one({"project_id": project_id}, {"_id": 0})
             
             queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}

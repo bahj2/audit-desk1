@@ -41,6 +41,7 @@ const Editor = () => {
   const [burnSubs, setBurnSubs] = useState(false);
   const [bgVolume, setBgVolume] = useState(100);
   const [voiceVolume, setVoiceVolume] = useState(100);
+  const [voiceDuck, setVoiceDuck] = useState(true);
   const [extractingBg, setExtractingBg] = useState(false);
   const [bgAudioUrl, setBgAudioUrl] = useState(null);
   const [ttsSpeed, setTtsSpeed] = useState(2);
@@ -202,7 +203,7 @@ const Editor = () => {
     setProcessingMsg("Generating voices...");
     startProgressPoll();
     try {
-      const r = await axios.post(`${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
+      const r = await axios.post(`${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
       if (r.data.status === "processing") {
         // Long video - background processing, poll until done
         toast.info(r.data.message || "Processing in background...");
@@ -830,7 +831,7 @@ const Editor = () => {
     setProcessingMsg("Auto-processing: Detect → Translate → Audio...");
     startProgressPoll();
     try {
-      const r = await axios.post(`${API}/projects/${projectId}/auto-process?speed=${ttsSpeed}&target_language=${targetLanguage}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}`, {}, {
+      const r = await axios.post(`${API}/projects/${projectId}/auto-process?speed=${ttsSpeed}&target_language=${targetLanguage}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}`, {}, {
         headers: { Authorization: `Bearer ${token}` }, timeout: 30000
       });
       if (r.data.status === "processing") {
@@ -1246,6 +1247,38 @@ const Editor = () => {
                   {bgVolume === 0 ? 'No original audio - only dubbed voice' : 'Keeps background music + sound effects'}
                 </p>
               </div>
+            )}
+
+            {/* Voice Ducking — movie-style: music gets quieter when voice speaks */}
+            {project?.file_type === 'video' && bgVolume > 0 && (
+              <label
+                htmlFor="voice-duck-toggle"
+                className={`flex items-start gap-2 cursor-pointer p-2 rounded-sm border transition-colors ${
+                  voiceDuck
+                    ? (d ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-emerald-50 border-emerald-200')
+                    : (d ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-black/10')
+                }`}
+                data-testid="voice-duck-row"
+              >
+                <input
+                  id="voice-duck-toggle"
+                  type="checkbox"
+                  checked={voiceDuck}
+                  onChange={(e) => setVoiceDuck(e.target.checked)}
+                  data-testid="voice-duck-toggle"
+                  className="w-3.5 h-3.5 mt-0.5 rounded border-black/10 text-emerald-500 focus:ring-emerald-500/30 shrink-0"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className={`text-[11px] font-semibold ${voiceDuck ? (d?'text-emerald-300':'text-emerald-700') : (d?'text-zinc-300':'text-zinc-700')}`}>
+                    Voice ducking {voiceDuck ? 'ON' : 'OFF'}
+                  </div>
+                  <p className={`text-[9px] mt-0.5 ${d?'text-zinc-500':'text-zinc-500'}`}>
+                    {voiceDuck
+                      ? 'Music auto-quiets (-12dB) while voice speaks — cinema-style clarity'
+                      : 'Voice & music stay at full volume (voice may get drowned out)'}
+                  </p>
+                </div>
+              </label>
             )}
 
             {segments.some(s => s.translated || s.custom_audio) && (
