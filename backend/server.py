@@ -2013,7 +2013,7 @@ async def get_bg_audio(project_id: str, authorization: str = Header(None)):
 
 
 @api_router.post("/projects/{project_id}/generate-audio-segments")
-async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_volume: int = Query(0), authorization: str = Header(None)):
+async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_volume: int = Query(0), voice_volume: int = Query(100), authorization: str = Header(None)):
     import time
     import io
     from pydub import AudioSegment
@@ -2028,15 +2028,15 @@ async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_vol
 
     # Run in background if: many segments OR Demucs needed (bg_volume > 0 adds ~2min)
     if len(segments) > 100 or (bg_volume > 0 and project.get("file_type") == "video"):
-        asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume))
+        asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume, voice_volume))
         return {"status": "processing", "message": f"Generating audio for {len(segments)} segments in background. Check progress bar."}
 
-    return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume)
+    return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume)
 
-async def _generate_audio_background(project_id, project, segments, speed, user, bg_volume=0):
+async def _generate_audio_background(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100):
     """Background audio generation for long videos or when Demucs is needed."""
     try:
-        await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume)
+        await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume)
         queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}
     except Exception as e:
         logger.error(f"Background audio generation failed: {e}")
@@ -2046,7 +2046,7 @@ async def _generate_audio_background(project_id, project, segments, speed, user,
             {"$set": {"status": "error", "updated_at": datetime.now(timezone.utc).isoformat()}}
         )
 
-async def _generate_audio_sync(project_id, project, segments, speed, user, bg_volume=0):
+async def _generate_audio_sync(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100):
     import io
     from pydub import AudioSegment
     import edge_tts
@@ -2255,6 +2255,21 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             raise Exception("No audio generated")
 
         combined = mix_audio_timeline(segment_audio_pairs, segments, total_duration_ms, has_timestamps)
+
+        # Apply user-chosen voice volume BEFORE mixing with background
+        # voice_volume 100 = unchanged, 80 = -2dB softer, 50 = -6dB softer, 120 = +1.5dB louder
+        if voice_volume != 100:
+            try:
+                import math
+                # Convert percent → dB (log scale, perceptually smooth)
+                v = max(20, min(200, int(voice_volume)))
+                voice_db = 20 * math.log10(v / 100.0)
+                # Clamp to a safe, audible range
+                voice_db = max(-20.0, min(6.0, voice_db))
+                logger.info(f"Adjusting voice volume: {voice_volume}% ({voice_db:+.1f}dB)")
+                combined = combined + voice_db
+            except Exception as e:
+                logger.warning(f"Voice volume adjust failed: {e}")
 
         # Mix with background audio (original music/sfx) if video project and bg_volume > 0
         if bg_volume > 0 and project.get("file_type") == "video" and project.get("original_file_path"):
@@ -2908,7 +2923,7 @@ async def synthesize_gemini_tts(text: str, voice_name: str) -> bytes:
 
 # Auto-process: transcribe + translate + generate audio in one call
 @api_router.post("/projects/{project_id}/auto-process")
-async def auto_process(project_id: str, speed: int = Query(2), target_language: str = Query("km"), bg_volume: int = Query(0), authorization: str = Header(None)):
+async def auto_process(project_id: str, speed: int = Query(2), target_language: str = Query("km"), bg_volume: int = Query(0), voice_volume: int = Query(100), authorization: str = Header(None)):
     from emergentintegrations.llm.openai import OpenAISpeechToText
     from emergentintegrations.llm.chat import LlmChat, UserMessage
     
@@ -2952,7 +2967,7 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
             if project.get("status") == "translated":
                 queue_status[project_id].update({"step": "generating_audio", "progress": 2, "total": 3})
                 segments = project.get("segments", [])
-                await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume)
+                await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume)
                 project = await db.projects.find_one({"project_id": project_id}, {"_id": 0})
             
             queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}

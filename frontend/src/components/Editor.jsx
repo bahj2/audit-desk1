@@ -40,6 +40,7 @@ const Editor = () => {
   const [videoUrl, setVideoUrl] = useState(null);
   const [burnSubs, setBurnSubs] = useState(false);
   const [bgVolume, setBgVolume] = useState(100);
+  const [voiceVolume, setVoiceVolume] = useState(100);
   const [extractingBg, setExtractingBg] = useState(false);
   const [bgAudioUrl, setBgAudioUrl] = useState(null);
   const [ttsSpeed, setTtsSpeed] = useState(2);
@@ -201,7 +202,7 @@ const Editor = () => {
     setProcessingMsg("Generating voices...");
     startProgressPoll();
     try {
-      const r = await axios.post(`${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
+      const r = await axios.post(`${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
       if (r.data.status === "processing") {
         // Long video - background processing, poll until done
         toast.info(r.data.message || "Processing in background...");
@@ -829,7 +830,7 @@ const Editor = () => {
     setProcessingMsg("Auto-processing: Detect → Translate → Audio...");
     startProgressPoll();
     try {
-      const r = await axios.post(`${API}/projects/${projectId}/auto-process?speed=${ttsSpeed}&target_language=${targetLanguage}&bg_volume=${bgVolume}`, {}, {
+      const r = await axios.post(`${API}/projects/${projectId}/auto-process?speed=${ttsSpeed}&target_language=${targetLanguage}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}`, {}, {
         headers: { Authorization: `Bearer ${token}` }, timeout: 30000
       });
       if (r.data.status === "processing") {
@@ -1202,6 +1203,27 @@ const Editor = () => {
                 <div className="flex justify-between text-[9px] text-zinc-400 mt-0.5">
                   <span>Slow</span><span>Normal</span><span>Fast</span>
                 </div>
+              </div>
+            )}
+
+            {segments.some(s => s.translated || s.custom_audio) && (
+              <div className={`rounded-sm p-3 border ${d?'bg-zinc-800 border-zinc-700':'bg-zinc-50 border-zinc-200'}`}>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className={`text-[10px] font-bold uppercase tracking-wider ${d?'text-zinc-400':'text-zinc-500'}`}>Dubbed Voice Volume</span>
+                  <span className={`text-[10px] font-bold ${voiceVolume === 100 ? (d?'text-emerald-400':'text-emerald-600') : voiceVolume < 100 ? (d?'text-amber-400':'text-amber-600') : (d?'text-cyan-400':'text-cyan-600')}`}>
+                    {voiceVolume}%
+                  </span>
+                </div>
+                <input type="range" min={30} max={150} step={5} value={voiceVolume}
+                  onChange={e => setVoiceVolume(Number(e.target.value))}
+                  data-testid="voice-volume-slider"
+                  className="w-full h-1 bg-zinc-200 rounded-sm appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-purple-400 [&::-webkit-slider-thumb]:rounded-sm" />
+                <div className="flex justify-between text-[9px] text-zinc-400 mt-0.5">
+                  <span>Soft</span><span>Normal</span><span>Loud</span>
+                </div>
+                <p className={`text-[9px] mt-1 ${d?'text-zinc-600':'text-zinc-400'}`}>
+                  {voiceVolume < 90 ? 'Voice softer — music stays clear' : voiceVolume > 110 ? 'Voice louder — emphasizes speech' : 'Balanced with background music'}
+                </p>
               </div>
             )}
 
