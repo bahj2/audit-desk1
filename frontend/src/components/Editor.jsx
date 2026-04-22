@@ -816,6 +816,19 @@ const Editor = () => {
     await savePatch({ segments: updated });
   };
 
+  // Update per-segment volume multiplier (0.3 - 1.5, 1.0 = default).
+  const handleSegmentVolumeChange = (idx, newVol) => {
+    const clamped = Math.max(0.3, Math.min(1.5, Number(newVol) || 1.0));
+    setSegments((prev) => prev.map((s, i) => (i === idx ? { ...s, volume: clamped } : s)));
+    if (volSaveTimerRef.current) clearTimeout(volSaveTimerRef.current);
+    setSaveStatus("saving");
+    volSaveTimerRef.current = setTimeout(async () => {
+      const updated = segments.map((s, i) => (i === idx ? { ...s, volume: clamped } : s));
+      await savePatch({ segments: updated });
+    }, 500);
+  };
+  const volSaveTimerRef = useRef(null);
+
   // Update per-segment speed multiplier (0.5-2.0) from properties panel
   const handleSegmentSpeedChange = (idx, newSpeed) => {
     const clamped = Math.max(0.5, Math.min(2.0, Number(newSpeed) || 1.0));
@@ -1939,6 +1952,7 @@ const Editor = () => {
             } catch (e) { toast.error("Save failed"); }
           }}
           onSpeedChange={(newSpeed) => handleSegmentSpeedChange(selectedSegmentIdx, newSpeed)}
+          onVolumeChange={(newVol) => handleSegmentVolumeChange(selectedSegmentIdx, newVol)}
           onStyleChange={(styleId) => handleSegmentStyleChange(selectedSegmentIdx, styleId)}
           onEffectChange={(effectId) => handleSegmentEffectChange(selectedSegmentIdx, effectId)}
           onSeekToSegment={() => seekToTime(segments[selectedSegmentIdx].start || 0, true)}

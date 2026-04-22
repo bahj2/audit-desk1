@@ -775,10 +775,37 @@ _VOICE_EFFECTS = {
 }
 
 
-def apply_voice_effect(audio_seg: 'AudioSegment', effect_id: str) -> 'AudioSegment':
-    """Apply a voice filter/character to an AudioSegment via ffmpeg -af.
+# Target loudness (dBFS) used when normalizing Gemini output so it matches Edge TTS.
+# Edge TTS typically outputs around -22 to -20 dBFS. Gemini tends to be +4 to +8 dB louder.
+TTS_TARGET_DBFS = -20.0
 
-    Returns the input unchanged if effect_id is empty/unknown or ffmpeg fails."""
+
+def normalize_tts_loudness(audio_seg: 'AudioSegment', target_dbfs: float = TTS_TARGET_DBFS) -> 'AudioSegment':
+    """Bring TTS clip to a consistent loudness level.
+
+    Prevents Gemini voices from blasting the viewer while Edge voices sound normal.
+    Only adjusts if the clip differs from target by more than 0.5 dB, and caps the
+    amount of change to ±12 dB so we never over-amplify near-silent clips.
+    """
+    try:
+        if not audio_seg or len(audio_seg) < 100:
+            return audio_seg
+        cur = audio_seg.dBFS
+        if cur == float("-inf"):
+            return audio_seg
+        delta = target_dbfs - cur
+        if abs(delta) < 0.5:
+            return audio_seg
+        if delta > 12:
+            delta = 12
+        if delta < -12:
+            delta = -12
+        return audio_seg + delta
+    except Exception:
+        return audio_seg
+
+
+def apply_voice_effect(audio_seg: 'AudioSegment', effect_id: str) -> 'AudioSegment':
     from pydub import AudioSegment as AS
     if not effect_id or effect_id == "original":
         return audio_seg
@@ -2008,6 +2035,8 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
         try:
             audio_bytes = await synthesize_gemini_tts(text=tagged_text, voice_name=actor["gemini_voice"])
             audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes), format="wav")
+            # Gemini outputs 4-8 dB louder than Edge — normalize so voices don't blast the viewer
+            audio_seg = normalize_tts_loudness(audio_seg)
         except Exception as e:
             logger.warning(f"Gemini TTS failed for segment {segment_idx}, falling back to Edge: {str(e)[:100]}")
 
@@ -2037,6 +2066,19 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     seg_effect = str(seg.get("effect") or "").strip()
     if seg_effect and seg_effect != "original":
         audio_seg = apply_voice_effect(audio_seg, seg_effect)
+
+    # Apply per-segment volume override (0.3 - 1.5 typical; cap to ±12dB)
+    vol = seg.get("volume")
+    if vol is not None:
+        try:
+            v = float(vol)
+            if v > 0 and abs(v - 1.0) > 0.01:
+                import math as _m
+                gain_db = 20.0 * _m.log10(max(0.05, min(3.0, v)))
+                gain_db = max(-20.0, min(12.0, gain_db))
+                audio_seg = audio_seg + gain_db
+        except (ValueError, TypeError):
+            pass
 
     # Export and return as audio file
     buf = io.BytesIO()
@@ -2305,6 +2347,8 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             voice_name=gemini_voice,
                         )
                         audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes), format="wav")
+                        # Normalize Gemini loudness to match Edge (Gemini is ~+6 dB louder by default)
+                        audio_seg = normalize_tts_loudness(audio_seg)
                         if seg_duration_ms > 0:
                             audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
                         return (seg, audio_seg)
@@ -2401,11 +2445,24 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             raise Exception("No audio generated")
 
         # Apply per-segment voice filter/character effects (telephone, robot, teen, giant, etc.)
+        # AND per-segment volume override (0.3 - 1.5) that lets the user tame loud Gemini clips.
         effected_pairs = []
         for seg, audio_seg in segment_audio_pairs:
             eff = str(seg.get("effect") or "").strip()
             if eff and eff != "original":
                 audio_seg = apply_voice_effect(audio_seg, eff)
+            vol = seg.get("volume")
+            if vol is not None:
+                try:
+                    v = float(vol)
+                    if v > 0 and abs(v - 1.0) > 0.01:
+                        # Convert linear multiplier → dB gain; cap to ±12 dB for safety
+                        import math as _m
+                        gain_db = 20.0 * _m.log10(max(0.05, min(3.0, v)))
+                        gain_db = max(-20.0, min(12.0, gain_db))
+                        audio_seg = audio_seg + gain_db
+                except (ValueError, TypeError):
+                    pass
             effected_pairs.append((seg, audio_seg))
         segment_audio_pairs = effected_pairs
 

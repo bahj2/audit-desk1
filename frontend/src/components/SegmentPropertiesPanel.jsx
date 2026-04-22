@@ -42,6 +42,7 @@ const SegmentPropertiesPanel = ({
   onTextChange,
   onTextSave,
   onSpeedChange,
+  onVolumeChange,
   onStyleChange,
   onEffectChange,
   onSeekToSegment,
@@ -608,6 +609,79 @@ const SegmentPropertiesPanel = ({
               </div>
               <p className={`text-[9px] mt-1 ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
                 {chars} chars · {segDur.toFixed(1)}s slot · {density.toFixed(1)} chars/s
+              </p>
+            </div>
+          );
+        })()}
+
+        {/* Per-segment Volume slider — tame a too-loud Gemini clip or boost a soft one */}
+        {(() => {
+          const segVol = Number(segment.volume ?? 1.0);
+          const pct = Math.round(segVol * 100);
+          const isDefault = Math.abs(segVol - 1.0) < 0.01;
+          let label, color;
+          if (segVol < 0.7) {
+            label = "Quieter"; color = isDark ? "text-amber-400" : "text-amber-600";
+          } else if (segVol > 1.2) {
+            label = "Louder"; color = isDark ? "text-rose-400" : "text-rose-600";
+          } else {
+            label = "Balanced"; color = isDark ? "text-emerald-400" : "text-emerald-600";
+          }
+          return (
+            <div
+              className={`pt-3 border-t ${isDark ? "border-zinc-800" : "border-black/10"}`}
+              data-testid="panel-volume-section"
+            >
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  className={`text-[10px] uppercase tracking-wider font-semibold flex items-center gap-1 ${
+                    isDark ? "text-zinc-400" : "text-zinc-500"
+                  }`}
+                >
+                  <span>🔊</span>
+                  <span>Voice volume</span>
+                </label>
+                <span
+                  className={`text-[11px] font-mono font-bold ${
+                    isDark ? "text-zinc-300" : "text-zinc-700"
+                  }`}
+                  data-testid="panel-volume-value"
+                >
+                  {pct}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={30}
+                max={150}
+                step={5}
+                value={pct}
+                onChange={(e) => onVolumeChange && onVolumeChange(Number(e.target.value) / 100)}
+                data-testid="panel-volume-slider"
+                className="w-full h-1 bg-zinc-200 rounded-sm appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-orange-400 [&::-webkit-slider-thumb]:rounded-sm"
+              />
+              <div className="flex justify-between text-[9px] text-zinc-400 mt-0.5">
+                <span>30%</span>
+                <span>100%</span>
+                <span>150%</span>
+              </div>
+              <div className="flex items-center justify-between mt-1.5">
+                <span className={`text-[10px] font-semibold ${color}`} data-testid="panel-volume-label">
+                  {isDefault ? "Default loudness" : label}
+                </span>
+                {!isDefault && (
+                  <button
+                    type="button"
+                    onClick={() => onVolumeChange && onVolumeChange(1.0)}
+                    className={`text-[9px] font-medium underline ${isDark ? "text-zinc-400 hover:text-zinc-200" : "text-zinc-500 hover:text-zinc-900"}`}
+                    data-testid="panel-volume-reset"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <p className={`text-[9px] mt-1 ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>
+                Gemini voices are auto-normalized. Use this to fine-tune if still too loud/quiet.
               </p>
             </div>
           );
