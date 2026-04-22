@@ -50,6 +50,7 @@ const SegmentPropertiesPanel = ({
   onRegenerate,
   onUploadCustom,
   onSplitHere,
+  onResetVoice,
   onSplitTextAtCursor,
   onAutoSplitSentences,
   onDelete,
@@ -380,6 +381,20 @@ const SegmentPropertiesPanel = ({
             </div>
             <CaretRight className="w-3 h-3 opacity-50 shrink-0" />
           </button>
+          {segment.voice_override && onResetVoice && (
+            <button
+              onClick={onResetVoice}
+              data-testid="panel-reset-voice-btn"
+              className={`mt-1.5 text-[10px] font-medium px-2 py-1 rounded-sm border flex items-center gap-1 ${
+                isDark
+                  ? "bg-indigo-500/10 border-indigo-500/30 hover:bg-indigo-500/20 text-indigo-300"
+                  : "bg-indigo-50 border-indigo-200 hover:bg-indigo-100 text-indigo-700"
+              }`}
+              title="Remove the per-line override and use the speaker's default voice again"
+            >
+              ↺ Reset to speaker default
+            </button>
+          )}
           {segment.custom_audio && (
             <div
               className={`mt-1.5 text-[10px] flex items-center gap-1 ${

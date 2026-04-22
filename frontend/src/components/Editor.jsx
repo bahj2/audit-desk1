@@ -2025,6 +2025,12 @@ const Editor = () => {
             }
           }}
           onSpeedChange={(newSpeed) => handleSegmentSpeedChange(selectedSegmentIdx, newSpeed)}
+          onResetVoice={async () => {
+            const updated = segments.map((s, i) => i === selectedSegmentIdx ? { ...s, voice_override: null, audio_path: null } : s);
+            setSegments(updated);
+            await savePatch({ segments: updated });
+            toast.success(`Segment ${selectedSegmentIdx + 1} → speaker default voice`);
+          }}
           onVolumeChange={(newVol) => handleSegmentVolumeChange(selectedSegmentIdx, newVol)}
           onStyleChange={(styleId) => handleSegmentStyleChange(selectedSegmentIdx, styleId)}
           onEffectChange={(effectId) => handleSegmentEffectChange(selectedSegmentIdx, effectId)}
