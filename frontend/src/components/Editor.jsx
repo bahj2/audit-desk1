@@ -397,6 +397,25 @@ const Editor = () => {
     } catch { setSaveStatus("error"); }
   };
 
+  // Centralized PATCH helper that also drives the "Saving… / Saved" indicator.
+  // Use for any segment/actor field change on the canvas (resize, split, speed, voice, drop).
+  const savePatch = async (payload) => {
+    setSaveStatus("saving");
+    try {
+      await axios.patch(
+        `${API}/projects/${projectId}`,
+        payload,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setSaveStatus("saved");
+      return true;
+    } catch (err) {
+      setSaveStatus("error");
+      console.warn("Save failed:", err.message);
+      return false;
+    }
+  };
+
   const fmt = (s) => { const m = Math.floor(s / 60); return `${m}:${(s % 60).toFixed(1).padStart(4, '0')}`; };
 
   const saveTitle = async () => {
@@ -754,16 +773,8 @@ const Editor = () => {
       i === idx ? { ...s, start: Math.max(0, newStart), end: Math.max(newStart + 0.1, newEnd) } : s
     );
     setSegments(updated);
-    try {
-      await axios.patch(
-        `${API}/projects/${projectId}`,
-        { segments: updated },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-    } catch (err) {
-      toast.error("Couldn't save timing change");
-      console.warn("Segment resize save failed:", err.message);
-    }
+    const ok = await savePatch({ segments: updated });
+    if (!ok) toast.error("Couldn't save timing change");
   };
 
   // Snap all segments to the nearest voice-active region in the original audio (ffmpeg silencedetect)
@@ -790,17 +801,11 @@ const Editor = () => {
   const handleSegmentSpeedChange = (idx, newSpeed) => {
     const clamped = Math.max(0.5, Math.min(2.0, Number(newSpeed) || 1.0));
     setSegments((prev) => prev.map((s, i) => (i === idx ? { ...s, speed: clamped } : s)));
-    // Debounced save — use a ref-based timer
     if (speedSaveTimerRef.current) clearTimeout(speedSaveTimerRef.current);
+    setSaveStatus("saving");
     speedSaveTimerRef.current = setTimeout(async () => {
-      try {
-        const updated = segments.map((s, i) => (i === idx ? { ...s, speed: clamped } : s));
-        await axios.patch(
-          `${API}/projects/${projectId}`,
-          { segments: updated },
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-      } catch (err) { /* silent */ }
+      const updated = segments.map((s, i) => (i === idx ? { ...s, speed: clamped } : s));
+      await savePatch({ segments: updated });
     }, 600);
   };
   const speedSaveTimerRef = useRef(null);
@@ -954,11 +959,18 @@ const Editor = () => {
               <Globe className="w-3 h-3" /> {project.detected_language?.toUpperCase()}
             </span>
           )}
-          <span data-testid="save-status" className={`text-[10px] font-medium flex items-center gap-1 ${
-            saveStatus === 'saving' ? 'text-amber-600' : saveStatus === 'error' ? 'text-red-600' : (d?'text-zinc-500':'text-zinc-400')
-          }`}>
-            <FloppyDisk className="w-3 h-3" />
-            {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'error' ? 'Save error' : 'Saved'}
+          <span
+            data-testid="save-status"
+            className={`text-[11px] font-bold flex items-center gap-1.5 px-2 py-1 rounded-sm border transition-all ${
+              saveStatus === 'saving'
+                ? (d ? 'bg-amber-500/10 border-amber-500/40 text-amber-400 animate-pulse' : 'bg-amber-50 border-amber-300 text-amber-700 animate-pulse')
+                : saveStatus === 'error'
+                ? (d ? 'bg-rose-500/10 border-rose-500/40 text-rose-400' : 'bg-rose-50 border-rose-300 text-rose-700')
+                : (d ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-400' : 'bg-emerald-50 border-emerald-300 text-emerald-700')
+            }`}
+          >
+            <FloppyDisk className="w-3 h-3" weight="fill" />
+            {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save error' : 'Saved ✓'}
           </span>
         </div>
         <div className="flex items-center gap-2">
