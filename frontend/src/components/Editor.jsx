@@ -338,10 +338,10 @@ const Editor = () => {
       try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
       toast.success(`Google Voice: ${voiceData.voiceName}`);
     } else if (voiceData.provider === "gemini") {
-      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gemini", gemini_voice: voiceData.voiceName, gcloud_voice: null, gcloud_language: null } : a);
+      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gemini", gemini_voice: voiceData.voiceId, gcloud_voice: null, gcloud_language: null } : a);
       setActors(updated);
       try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
-      toast.success(`Gemini Voice: ${voiceData.voiceLabel}`);
+      toast.success(`Gemini Voice: ${voiceData.voiceName}`);
     }
   };
 

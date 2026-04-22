@@ -37,19 +37,25 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
   const [expandedLang, setExpandedLang] = useState(null);
   const [playingVoice, setPlayingVoice] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(null);
+  const [geminiVoices, setGeminiVoices] = useState([]);
+  const [geminiExpanded, setGeminiExpanded] = useState(true);
   const audioRef = useRef(null);
 
-  // Fetch all Edge TTS voices from API
+  // Fetch all Edge TTS voices + Gemini voices from API
   const fetchAllVoices = useCallback(async () => {
     setLoading(true);
     try {
-      const r = await axios.get(`${API}/edge-voices`);
-      setAllVoices(r.data);
+      const [edgeRes, gemRes] = await Promise.allSettled([
+        axios.get(`${API}/edge-voices`),
+        axios.get(`${API}/gemini-voices`),
+      ]);
+      if (edgeRes.status === "fulfilled") setAllVoices(edgeRes.value.data);
+      else setAllVoices(null);
+      if (gemRes.status === "fulfilled") setGeminiVoices(gemRes.value.data.voices || []);
+      else setGeminiVoices([]);
       // Auto-expand target language or Khmer
       const targetLang = targetLanguage?.split("-")[0] || "km";
       setExpandedLang(targetLang);
-    } catch {
-      setAllVoices(null);
     } finally {
       setLoading(false);
     }
@@ -65,15 +71,23 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
     setPreviewLoading(null);
   };
 
-  const previewVoice = async (voiceName) => {
+  const previewVoice = async (voiceName, isGemini = false) => {
     if (playingVoice === voiceName) { stopPreview(); return; }
     stopPreview();
     setPreviewLoading(voiceName);
     try {
-      const r = await axios.post(`${API}/edge-tts-preview`, {
-        text: "Hello, this is a voice preview test.",
-        voice: voiceName,
-      }, { responseType: "blob", timeout: 15000 });
+      let r;
+      if (isGemini) {
+        r = await axios.post(`${API}/gemini-tts-preview`, {
+          text: "Hello, this is a voice preview.",
+          voice_name: voiceName,
+        }, { responseType: "blob", timeout: 20000 });
+      } else {
+        r = await axios.post(`${API}/edge-tts-preview`, {
+          text: "Hello, this is a voice preview test.",
+          voice: voiceName,
+        }, { responseType: "blob", timeout: 15000 });
+      }
       const url = URL.createObjectURL(r.data);
       const audio = new Audio(url);
       audioRef.current = audio;
@@ -185,6 +199,65 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
               </div>
             ) : (
               <div className="space-y-1">
+                {/* Gemini 3.1 Flash TTS voices — supports Khmer + 70+ languages natively */}
+                {geminiVoices.length > 0 && (
+                  (() => {
+                    const gemFiltered = searchLower
+                      ? geminiVoices.filter(v =>
+                          v.name.toLowerCase().includes(searchLower) ||
+                          (v.style || "").toLowerCase().includes(searchLower) ||
+                          "gemini".includes(searchLower)
+                        )
+                      : geminiVoices;
+                    if (gemFiltered.length === 0) return null;
+                    return (
+                      <div>
+                        <button
+                          data-testid="lang-toggle-gemini"
+                          onClick={() => setGeminiExpanded(e => !e)}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-sm transition-colors ${
+                            d ? 'hover:bg-zinc-800' : 'hover:bg-zinc-50'
+                          } ${(geminiExpanded || !!searchLower) ? (d ? 'bg-zinc-800' : 'bg-zinc-50') : ''}`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <SpeakerHigh className={`w-3.5 h-3.5 ${d ? 'text-purple-400' : 'text-purple-600'}`} weight="fill" />
+                            <span className={`text-xs font-bold uppercase tracking-wider ${d ? 'text-purple-300' : 'text-purple-700'}`}>
+                              Gemini 3.1 Flash TTS
+                            </span>
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded ${d ? 'bg-purple-900/40 text-purple-400' : 'bg-purple-50 text-purple-700'}`}>
+                              {gemFiltered.length}
+                            </span>
+                            <span className={`text-[9px] font-semibold uppercase tracking-wider ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                              Khmer · 70+ languages
+                            </span>
+                          </div>
+                          <CaretDown className={`w-3.5 h-3.5 transition-transform ${(geminiExpanded || !!searchLower) ? 'rotate-180' : ''} ${d ? 'text-zinc-500' : 'text-zinc-400'}`} />
+                        </button>
+                        {(geminiExpanded || !!searchLower) && (
+                          <div className="grid grid-cols-2 gap-1.5 px-2 py-2">
+                            {gemFiltered.map(v => {
+                              const isMale = v.gender === "MALE";
+                              return (
+                                <VoiceButton
+                                  key={`gem-${v.name}`}
+                                  voice={{ id: `gemini_${v.name}`, name: `${v.name} (${v.style})`, voice: v.name }}
+                                  isMale={isMale}
+                                  d={d}
+                                  isPlaying={playingVoice === v.name}
+                                  isLoading={previewLoading === v.name}
+                                  onSelect={() => onSelect({ provider: "gemini", voiceId: v.name, voiceName: `${v.name} (${v.style})`, gender: isMale ? "male" : "female" })}
+                                  onPreview={() => previewVoice(v.name, true)}
+                                  isGemini
+                                />
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
+                )}
+
                 {filtered.map(lang => {
                   const langName = LANG_NAMES[lang.code] || lang.code.toUpperCase();
                   const isExpanded = expandedLang === lang.code || !!searchLower;
@@ -272,7 +345,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
 };
 
 // Single voice button component
-const VoiceButton = ({ voice, isMale, d, isPlaying, isLoading, onSelect, onPreview, isMMS }) => (
+const VoiceButton = ({ voice, isMale, d, isPlaying, isLoading, onSelect, onPreview, isMMS, isGemini }) => (
   <div className={`flex items-center gap-1.5 px-2.5 py-2 rounded-sm border text-left transition-all group ${
     d ? 'bg-zinc-800 border-zinc-700 hover:border-zinc-500' : 'bg-white border-black/10 hover:border-zinc-400'
   }`}>
@@ -308,7 +381,11 @@ const VoiceButton = ({ voice, isMale, d, isPlaying, isLoading, onSelect, onPrevi
             <Play className="w-3 h-3" weight="fill" />
           )}
         </button>
-        <span className="text-[8px] text-emerald-500 font-bold shrink-0">EDGE</span>
+        <span className={`text-[8px] font-bold shrink-0 ${
+          isGemini
+            ? (d ? 'text-purple-400' : 'text-purple-600')
+            : (d ? 'text-emerald-400' : 'text-emerald-500')
+        }`}>{isGemini ? 'GEMINI' : 'EDGE'}</span>
       </>
     )}
   </div>
