@@ -1939,7 +1939,19 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     if actor:
         seg_gender = actor.get("gender", seg_gender)
 
-    provider = actor.get("tts_provider", "edge") if actor else "edge"
+    # Infer provider robustly: explicit tts_provider wins, else presence of fields
+    if actor:
+        _p = actor.get("tts_provider")
+        if _p in ("gemini", "gcloud", "edge"):
+            provider = _p
+        elif actor.get("gemini_voice"):
+            provider = "gemini"
+        elif actor.get("gcloud_voice"):
+            provider = "gcloud"
+        else:
+            provider = "edge"
+    else:
+        provider = "edge"
     audio_seg = None
 
     # Try Gemini TTS
@@ -2173,7 +2185,18 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
         actor_gemini_voice_map = {}
         actor_gemini_mods_map = {}
         for a in actors:
-            actor_provider_map[a["id"]] = a.get("tts_provider", "edge")
+            # Infer provider robustly: explicit tts_provider wins, else use presence of
+            # provider-specific fields. This fixes projects created before tts_provider
+            # was always set (user picked Gemini voice but DB still had tts_provider=edge).
+            explicit_provider = a.get("tts_provider")
+            if explicit_provider in ("gemini", "gcloud", "edge"):
+                actor_provider_map[a["id"]] = explicit_provider
+            elif a.get("gemini_voice"):
+                actor_provider_map[a["id"]] = "gemini"
+            elif a.get("gcloud_voice"):
+                actor_provider_map[a["id"]] = "gcloud"
+            else:
+                actor_provider_map[a["id"]] = "edge"
             if a.get("gcloud_voice"):
                 actor_gcloud_voice_map[a["id"]] = a["gcloud_voice"]
             if a.get("gcloud_language"):
