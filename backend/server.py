@@ -2251,9 +2251,18 @@ async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_vol
     if not segments:
         raise HTTPException(status_code=400, detail="No segments")
 
-    # Run in background if: many segments OR Demucs needed (bg_volume > 0 adds ~2min)
-    if len(segments) > 100 or (bg_volume > 0 and project.get("file_type") == "video"):
+    # ALWAYS run in background for Generate Audio — Demucs/TTS take > 1 minute
+    # which exceeds the Kubernetes ingress timeout (2 min). Background mode
+    # returns 200 immediately and lets the worker finish. Frontend polls
+    # /projects/{id}/status for completion.
+    if len(segments) > 0:
         asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish))
+        # Mark project as processing so UI shows progress
+        await db.projects.update_one(
+            {"project_id": project_id},
+            {"$set": {"status": "generating_audio", "updated_at": datetime.now(timezone.utc).isoformat()}}
+        )
+        queue_status[project_id] = {"position": 0, "status": "generating_audio", "step": "tts"}
         return {"status": "processing", "message": f"Generating audio for {len(segments)} segments in background. Check progress bar."}
 
     return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish)
@@ -3333,28 +3342,45 @@ async def kiri_list_clones(jwt: str) -> list:
 
 
 async def synthesize_kiri_clone(text: str, voice_clone_id: int, jwt: str) -> bytes:
-    """Generate speech using a specific Kiri voice clone. Returns WAV bytes."""
+    """Generate speech using a specific Kiri voice clone. Returns WAV bytes.
+
+    Retries on transient 502/503/504 (KiriTTS backend sometimes hiccups)."""
     import httpx
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        r = await client.post(
-            KIRI_CLONE_SPEAK_URL,
-            headers={
-                "Authorization": f"Bearer {jwt}",
-                "Content-Type": "application/json",
-            },
-            json={"script": text, "voice_id": int(voice_clone_id)},
-        )
-        if r.status_code != 200:
-            raise HTTPException(status_code=r.status_code, detail=f"Kiri clone speech failed: {r.text[:200]}")
-        info = r.json()
-        audio_url = info.get("audio_url")
-        if not audio_url:
-            raise HTTPException(status_code=500, detail="Kiri clone speech returned no audio_url")
-        # Download the generated WAV from S3
-        ar = await client.get(audio_url)
-        if ar.status_code != 200:
-            raise HTTPException(status_code=500, detail=f"Kiri S3 download failed: {ar.status_code}")
-        return ar.content
+    last_err = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                r = await client.post(
+                    KIRI_CLONE_SPEAK_URL,
+                    headers={
+                        "Authorization": f"Bearer {jwt}",
+                        "Content-Type": "application/json",
+                    },
+                    json={"script": text, "voice_id": int(voice_clone_id)},
+                )
+                if r.status_code in (502, 503, 504):
+                    last_err = f"KiriTTS {r.status_code} (retry {attempt+1}/3)"
+                    logger.warning(last_err)
+                    await asyncio.sleep(2 + attempt * 2)  # exponential-ish backoff
+                    continue
+                if r.status_code != 200:
+                    raise HTTPException(status_code=r.status_code, detail=f"Kiri clone speech failed: {r.text[:200]}")
+                info = r.json()
+                audio_url = info.get("audio_url")
+                if not audio_url:
+                    raise HTTPException(status_code=500, detail="Kiri clone speech returned no audio_url")
+                # Download the generated WAV from S3
+                ar = await client.get(audio_url)
+                if ar.status_code != 200:
+                    raise HTTPException(status_code=500, detail=f"Kiri S3 download failed: {ar.status_code}")
+                return ar.content
+        except HTTPException:
+            raise
+        except Exception as e:
+            last_err = f"Kiri attempt {attempt+1}/3: {str(e)[:150]}"
+            logger.warning(last_err)
+            await asyncio.sleep(2 + attempt * 2)
+    raise HTTPException(status_code=502, detail=f"KiriTTS clone failed after 3 retries: {last_err}")
 
 
 class KiriLoginRequest(BaseModel):
