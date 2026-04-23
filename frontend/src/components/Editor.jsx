@@ -806,7 +806,17 @@ const Editor = () => {
       const detail = err.response?.data?.detail || err.message || "unknown";
       const status = err.response?.status || "?";
       console.error("savePatch failed:", status, detail, err.response?.data);
-      // Surface a one-time toast so user knows why (but not for every debounced call)
+      // 404 = project deleted (6-hour auto-delete or manual). Stop retrying and
+      // redirect user to dashboard so they don't keep hammering a dead URL.
+      if (status === 404) {
+        toast.error("This project was deleted (auto-cleanup after 6 hours). Redirecting to Dashboard…", {
+          id: 'save-failed',
+          duration: 4000,
+        });
+        setTimeout(() => { window.location.href = "/dashboard"; }, 3000);
+        return false;
+      }
+      // Other errors: show a one-time toast so user knows why (not for every debounced call)
       toast.error(`Save failed (${status}): ${String(detail).slice(0, 120)}`, { id: 'save-failed', duration: 3000 });
       return false;
     }
