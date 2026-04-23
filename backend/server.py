@@ -2028,20 +2028,22 @@ async def detect_character_names(project_id: str, authorization: str = Header(No
 
 Each line is tagged with its speaker ID like [SPEAKER_00]. There are {len(speaker_ids)} unique speakers: {speaker_ids}.
 
-Your task: For EACH speaker_id, determine their character name from dialogue clues.
+Your task: For EACH speaker_id, determine their character name from dialogue clues AND their apparent age group (just for display — we never change the voice based on age).
 Look for:
 1. When another speaker addresses them by name (e.g. "Tony, watch out!" → the NEXT or REPLYING speaker is likely Tony)
 2. When they introduce themselves ("I am Emperor...")
-3. Titles + role clues (Emperor, Imperial Herald, Maid Lin, Prime Minister Du, etc.)
+3. Titles + role clues (Emperor, Herald, Maid Lin, Prime Minister Du, etc.)
 
 Return STRICT JSON array, one object per speaker_id. NO extra text, NO markdown fences.
-Schema: [{{"speaker_id": "SPEAKER_00", "character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "confidence": 0.85, "reason": "called '陛下' (Your Majesty) by Imperial Herald in 5+ lines"}}]
+Schema: [{{"speaker_id": "SPEAKER_00", "character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "age": "adult", "confidence": 0.85, "reason": "addressed as 'Your Majesty'"}}]
 
-Rules:
+STRICT RULES:
+- character_name: MAX 3 WORDS. Short, clean title or name. Examples: "Emperor", "Master Shen", "Court Official", "Du Qingheng", "Imperial Herald". NEVER long descriptions like "Royal decree messenger / court official (announcing imperial order)". Pick THE most likely short form.
+- age: one of "young" (child/teen), "adult" (20s-40s), "elder" (50s+), or null if unclear. This is display info only — we do NOT change voice based on this.
 - confidence: 0.0-1.0. Use >=0.7 only if you're genuinely certain from dialogue.
-- If unsure, set character_name to null and confidence < 0.5.
-- khmer_name: Khmer-script transliteration or Khmer equivalent of the character_name. Use real Khmer script (e.g. "Tony" → "ថូនី"). If character_name is null, khmer_name is null too.
-- Give concise reason (one sentence) citing specific dialogue evidence.
+- If unsure of name, set character_name to null and confidence < 0.5.
+- khmer_name: Khmer-script transliteration (e.g. "Tony" → "ថូនី", "Emperor" → "ព្រះចៅអធិរាជ"). If character_name is null, khmer_name is null.
+- reason: ONE short sentence with dialogue evidence (<100 chars).
 
 Script (numbered by speaker):
 {script}
@@ -2078,7 +2080,27 @@ Script (numbered by speaker):
         logger.error(f"detect-character-names JSON parse failed: {e}, raw={raw[:300]}")
         raise HTTPException(status_code=500, detail="Could not parse AI response. Try again.")
 
-    # Filter/sanitize
+    # Filter/sanitize + enforce short names
+    def _shorten(name: str) -> str:
+        """Force short 1-3 word names. Strip parenthetical/slash clutter."""
+        if not name:
+            return ""
+        s = str(name).strip()
+        # drop parentheticals "(xxx)"
+        import re as _re
+        s = _re.sub(r"\([^)]*\)", "", s).strip()
+        # keep only text before first "/" or ","
+        for sep in ("/", ","):
+            if sep in s:
+                s = s.split(sep)[0].strip()
+        # max 3 words
+        words = s.split()[:3]
+        # drop trailing connector words like "and", "or", "the"
+        while words and words[-1].lower() in {"and", "or", "the", "a", "an", "of", "with"}:
+            words.pop()
+        return " ".join(words).strip()
+
+    VALID_AGES = {"young", "adult", "elder"}
     clean = []
     for d in detections:
         if not isinstance(d, dict):
@@ -2088,16 +2110,19 @@ Script (numbered by speaker):
             continue
         name = d.get("character_name")
         khmer = d.get("khmer_name")
+        age = d.get("age")
         try:
             conf = float(d.get("confidence", 0))
         except (TypeError, ValueError):
             conf = 0.0
+        short_name = _shorten(name) if isinstance(name, str) else None
         clean.append({
             "speaker_id": spk,
-            "character_name": name if isinstance(name, str) and name.strip() else None,
-            "khmer_name": khmer if isinstance(khmer, str) and khmer.strip() else None,
+            "character_name": short_name if short_name else None,
+            "khmer_name": (khmer.strip() if isinstance(khmer, str) and khmer.strip() else None),
+            "age": age if isinstance(age, str) and age.lower() in VALID_AGES else None,
             "confidence": max(0.0, min(1.0, conf)),
-            "reason": (d.get("reason") or "")[:200],
+            "reason": (d.get("reason") or "")[:100],
         })
     return {"detections": clean, "target_language": target_lang}
 
@@ -2121,14 +2146,22 @@ async def apply_character_names(project_id: str, payload: dict, authorization: s
         spk = a.get("id")
         if spk not in by_spk:
             continue
-        name = (by_spk[spk].get("character_name") or "").strip()
+        assign = by_spk[spk]
+        name = (assign.get("character_name") or "").strip()
         if not name:
             continue
         gender_tag = "Male" if a.get("gender") == "male" else "Female"
+        age = assign.get("age")
+        if isinstance(age, str) and age.lower() in {"young", "adult", "elder"}:
+            age = age.lower()
+        else:
+            age = None
         a["character_name"] = name
-        a["khmer_character_name"] = (by_spk[spk].get("khmer_name") or "").strip() or None
+        a["khmer_character_name"] = (assign.get("khmer_name") or "").strip() or None
+        a["age_category"] = age  # DISPLAY ONLY — never affects voice
         a["role"] = name  # keep role in sync for legacy UI
-        a["label"] = f"{name} ({gender_tag})"
+        # Label format: "Emperor · adult (Male)" or "Emperor (Male)" if no age
+        a["label"] = f"{name} · {age} ({gender_tag})" if age else f"{name} ({gender_tag})"
         updated_count += 1
 
     await db.projects.update_one(
@@ -2177,26 +2210,33 @@ async def split_speakers_by_script(project_id: str, authorization: str = Header(
         gender = (actor or {}).get("gender", "female")
 
         lines_block = "\n".join([f"[{idx}] {text}" for idx, text in lines])
-        prompt = f"""You are analyzing dialogue from a single voice cluster "{spk}" ({gender}) in a dubbed movie.
+        gender_word = "male" if gender == "male" else "female"
+        prompt = f"""You are analyzing dialogue from a single voice cluster "{spk}" in a dubbed movie.
 
-Audio speaker diarization grouped these lines as one speaker based on voice similarity, but often 2-3 characters of the same gender get merged (e.g., Emperor + Minister both sound like older men).
+The ORIGINAL voice gender is **{gender_word}** (audio-confirmed). All characters in this cluster MUST be {gender_word}. Do NOT identify a female character inside a male cluster or vice versa.
+
+Audio speaker diarization grouped these lines as one speaker based on voice similarity, but often 2-3 characters of the SAME gender get merged (e.g., Emperor + Minister — both older men).
 
 Lines (numbered [idx] is the original segment index):
 {lines_block}
 
-Task: determine if this cluster contains 1 character or multiple distinct characters, using ONLY dialogue content clues (form of address, royal/humble language, who is giving vs receiving orders, topic, tone).
+Task: determine if this cluster contains 1 character or multiple distinct {gender_word} characters, using ONLY dialogue content clues (form of address, royal/humble language, who is giving vs receiving orders, topic, tone).
 
 Return STRICT JSON — no markdown, no prose:
 {{"num_characters": N, "characters": [
-  {{"character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "segment_indices": [2, 5, 9], "confidence": 0.8, "reason": "uses regal 'we' + gives decrees"}},
-  {{"character_name": "Du Qingheng", "khmer_name": "ឌូ ឈីងហេង", "segment_indices": [0, 3, 7], "confidence": 0.75, "reason": "humble servant language + receives orders"}}
+  {{"character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "age": "elder", "segment_indices": [2, 5, 9], "confidence": 0.8, "reason": "regal 'we' + decrees"}},
+  {{"character_name": "Du Qingheng", "khmer_name": "ឌូ ឈីងហេង", "age": "adult", "segment_indices": [0, 3, 7], "confidence": 0.75, "reason": "humble servant register"}}
 ]}}
 
-Rules:
-- If 1 character only → return {{"num_characters": 1, "characters": []}} (no split needed)
-- Every idx from the input MUST appear in exactly one character's segment_indices
-- confidence < 0.6 means "not sure" — set num_characters=1 instead
-- Only split if you find clear, consistent dialogue patterns
+STRICT RULES:
+- character_name: MAX 3 WORDS. Short, clean title. Examples: "Emperor", "Master Shen", "Court Official". Never long descriptions with "/" or "(…)". Pick the SINGLE most likely short form.
+- age: one of "young" (child/teen), "adult" (20s-40s), "elder" (50s+), or null. Display only — voice won't change.
+- ALL characters must be {gender_word}. If a dialogue line sounds like a different gender, it's still {gender_word} (spoken by someone playing that role) — trust the audio gender.
+- If 1 character only → return {{"num_characters": 1, "characters": []}}
+- Every idx from input MUST appear in exactly one character's segment_indices
+- confidence < 0.6 → "not sure", return num_characters=1
+- Only split with clear, consistent dialogue patterns
+- reason: ONE short sentence (<80 chars)
 """
 
         try:
@@ -2238,16 +2278,34 @@ Rules:
         all_indices = [idx for idx, _ in lines]
         seen = []
         clean_chars = []
+        # Local short-name helper (same rules as detect-character-names)
+        import re as _re2
+        def _short(n):
+            if not n:
+                return ""
+            s = str(n).strip()
+            s = _re2.sub(r"\([^)]*\)", "", s).strip()
+            for sep in ("/", ","):
+                if sep in s:
+                    s = s.split(sep)[0].strip()
+            words = s.split()[:3]
+            while words and words[-1].lower() in {"and", "or", "the", "a", "an", "of", "with"}:
+                words.pop()
+            return " ".join(words).strip()
+        VALID_AGES = {"young", "adult", "elder"}
         for c in chars:
             if not isinstance(c, dict):
                 continue
-            name = (c.get("character_name") or "").strip()
+            raw_name = c.get("character_name")
+            name = _short(raw_name) if isinstance(raw_name, str) else ""
             if not name:
                 continue
             try:
                 conf = float(c.get("confidence", 0))
             except (TypeError, ValueError):
                 conf = 0.0
+            age = c.get("age")
+            age = age.lower() if isinstance(age, str) and age.lower() in VALID_AGES else None
             indices = c.get("segment_indices") or []
             # keep only valid ones
             indices = [int(i) for i in indices if isinstance(i, (int, float)) and int(i) in all_indices]
@@ -2260,9 +2318,10 @@ Rules:
             clean_chars.append({
                 "character_name": name,
                 "khmer_name": (c.get("khmer_name") or "").strip() or None,
+                "age": age,
                 "segment_indices": indices,
                 "confidence": max(0.0, min(1.0, conf)),
-                "reason": (c.get("reason") or "")[:200],
+                "reason": (c.get("reason") or "")[:100],
             })
         # Assign unclaimed indices to the largest character bucket (don't drop segments)
         if clean_chars:
@@ -2314,6 +2373,25 @@ async def apply_speaker_split(project_id: str, payload: dict, authorization: str
                 return cand
             n += 1
 
+    # Short-name + age helpers (idempotent — API already sanitized but safe)
+    import re as _re_app
+    VALID_AGES_APP = {"young", "adult", "elder"}
+    def _short_name(n):
+        if not n:
+            return ""
+        s = _re_app.sub(r"\([^)]*\)", "", str(n)).strip()
+        for sep in ("/", ","):
+            if sep in s:
+                s = s.split(sep)[0].strip()
+        words = s.split()[:3]
+        while words and words[-1].lower() in {"and", "or", "the", "a", "an", "of", "with"}:
+            words.pop()
+        return " ".join(words).strip()
+    def _age(v):
+        return v.lower() if isinstance(v, str) and v.lower() in VALID_AGES_APP else None
+    def _label(name, age, gender_tag):
+        return (f"{name} · {age} ({gender_tag})" if age else f"{name} ({gender_tag})") if name else gender_tag
+
     total_new = 0
     for sp in splits:
         old_id = sp.get("original_speaker_id")
@@ -2328,24 +2406,28 @@ async def apply_speaker_split(project_id: str, payload: dict, authorization: str
 
         # First character keeps the original actor id (relabel it)
         first = chars[0]
-        first_name = (first.get("character_name") or "").strip()
-        old_actor["character_name"] = first_name or old_actor.get("character_name")
-        old_actor["khmer_character_name"] = (first.get("khmer_name") or "").strip() or None
-        old_actor["role"] = first_name or old_actor.get("role") or ""
+        first_name = _short_name(first.get("character_name"))
+        first_age = _age(first.get("age"))
         if first_name:
-            old_actor["label"] = f"{first_name} ({gender_tag})"
+            old_actor["character_name"] = first_name
+            old_actor["khmer_character_name"] = (first.get("khmer_name") or "").strip() or None
+            old_actor["age_category"] = first_age  # display only
+            old_actor["role"] = first_name
+            old_actor["label"] = _label(first_name, first_age, gender_tag)
 
         # Remaining characters → new actor entries with inherited voice
         for c in chars[1:]:
             new_id = next_speaker_id()
-            name = (c.get("character_name") or "").strip()
+            name = _short_name(c.get("character_name"))
+            age = _age(c.get("age"))
             new_actor = {
-                **{k: v for k, v in old_actor.items() if k not in ("id", "label", "character_name", "khmer_character_name", "role")},
+                **{k: v for k, v in old_actor.items() if k not in ("id", "label", "character_name", "khmer_character_name", "role", "age_category")},
                 "id": new_id,
                 "gender": gender,
-                "label": f"{name} ({gender_tag})" if name else f"{gender_tag} 2",
+                "label": _label(name, age, gender_tag) if name else f"{gender_tag} (split)",
                 "character_name": name or None,
                 "khmer_character_name": (c.get("khmer_name") or "").strip() or None,
+                "age_category": age,
                 "role": name or "",
             }
             actors.append(new_actor)

@@ -564,6 +564,7 @@ const Editor = () => {
         edits[d.speaker_id] = {
           character_name: d.character_name || "",
           khmer_name: d.khmer_name || "",
+          age: d.age || "",
         };
       });
       setCharNameEdits(edits);
@@ -584,6 +585,7 @@ const Editor = () => {
         speaker_id,
         character_name: v.character_name.trim(),
         khmer_name: (v.khmer_name || "").trim(),
+        age: (v.age || "").trim() || null,
       }));
     if (!assignments.length) {
       toast.error("No names to apply — type at least one character name");
@@ -640,6 +642,7 @@ const Editor = () => {
         characters: p.characters.map(c => ({
           character_name: c.character_name,
           khmer_name: c.khmer_name,
+          age: c.age,
           segment_indices: c.segment_indices,
         })),
       }));
@@ -2420,7 +2423,7 @@ const Editor = () => {
                       </span>
                       {actor?.label && <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>current: {actor.label}</span>}
                     </div>
-                    <div className="grid grid-cols-2 gap-2 mb-2">
+                    <div className="grid grid-cols-[1fr_1fr_90px] gap-2 mb-2">
                       <div>
                         <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Character name</label>
                         <input
@@ -2442,6 +2445,20 @@ const Editor = () => {
                           data-testid={`char-khmer-input-${d0.speaker_id}`}
                           className={`w-full px-2 py-1 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
                         />
+                      </div>
+                      <div>
+                        <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`} title="Display only — voice never changes based on age">Age (label only)</label>
+                        <select
+                          value={charNameEdits[d0.speaker_id]?.age || ""}
+                          onChange={(e) => setCharNameEdits(prev => ({ ...prev, [d0.speaker_id]: { ...prev[d0.speaker_id], age: e.target.value } }))}
+                          data-testid={`char-age-input-${d0.speaker_id}`}
+                          className={`w-full px-2 py-1 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white':'bg-white border-zinc-300 text-zinc-950'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
+                        >
+                          <option value="">—</option>
+                          <option value="young">young</option>
+                          <option value="adult">adult</option>
+                          <option value="elder">elder</option>
+                        </select>
                       </div>
                     </div>
                     {d0.reason && (
