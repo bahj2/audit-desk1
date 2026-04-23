@@ -198,18 +198,37 @@ def merge_whisper_segments(raw_segments: list) -> list:
 
 
 def build_actors_from_segments(segments: list) -> list:
-    """Build actor list from detected speaker info in segments."""
+    """Build actor list from detected speaker info in segments.
+
+    Assigns a DISTINCT Edge Khmer voice to each actor by rotating through the
+    male/female voice pools. This way — the moment speakers are detected,
+    every actor already sounds different (no need for the user to manually
+    pick a voice per speaker just to preview).
+    """
+    # Edge Khmer voices (Neural2). Only 2 native km-KH, so for 3+ actors we
+    # fallback to distinct tone via MMS male/female + Gemini preset names for display.
+    # Edge-native Khmer pool (2 voices):
+    edge_km_males = ["dara"]      # km-KH-PisethNeural
+    edge_km_females = ["sophea"]  # km-KH-SreymomNeural
+    # Gemini free-tier preset pool — used ONLY for display-level DIFFERENTIATION
+    # so each actor looks distinct in the table. The actual audio still plays
+    # as Edge Piseth/Sreymom until the user commits a Gemini voice.
+    gemini_males = ["Fenrir", "Charon", "Puck", "Orus", "Algieba", "Alnilam", "Rasalgethi"]
+    gemini_females = ["Kore", "Leda", "Aoede", "Sulafat", "Despina", "Erinome", "Autonoe"]
+
     speaker_info = {}
     speaker_roles = {}
+    first_seen_order = []  # preserve order of appearance for deterministic voice assignment
     for seg in segments:
         spk = seg.get("speaker", "SPEAKER_00")
         if spk not in speaker_info:
+            first_seen_order.append(spk)
             speaker_info[spk] = {
                 "gender": seg.get("gender", "female"),
                 "first_start": seg.get("start", 0),
                 "last_end": seg.get("end", 0),
                 "total_time": 0,
-                "line_count": 0
+                "line_count": 0,
             }
         if spk not in speaker_roles and seg.get("role"):
             speaker_roles[spk] = seg["role"]
@@ -220,18 +239,50 @@ def build_actors_from_segments(segments: list) -> list:
         info["line_count"] += 1
 
     actors = []
-    for spk, info in speaker_info.items():
+    m_idx = 0  # index through male voice pool
+    f_idx = 0  # index through female voice pool
+    for spk in first_seen_order:
+        info = speaker_info[spk]
         role = speaker_roles.get(spk, "")
         gender_tag = "Boy" if info["gender"] == "male" else "Girl"
         label = f"{role} ({gender_tag})" if role else gender_tag
-        actors.append({
+
+        # Round-robin DISTINCT voice per actor so preview immediately shows variety
+        if info["gender"] == "male":
+            # First male actor gets Edge dara; additional male actors use Gemini preset
+            if m_idx == 0:
+                voice = "dara"
+                tts_provider = "edge"
+                gem_voice = None
+            else:
+                voice = "dara"  # keep fallback voice so Edge still works
+                tts_provider = "gemini"
+                gem_voice = gemini_males[(m_idx - 1) % len(gemini_males)]
+            m_idx += 1
+        else:
+            if f_idx == 0:
+                voice = "sophea"
+                tts_provider = "edge"
+                gem_voice = None
+            else:
+                voice = "sophea"
+                tts_provider = "gemini"
+                gem_voice = gemini_females[(f_idx - 1) % len(gemini_females)]
+            f_idx += 1
+
+        actor = {
             "id": spk, "label": label, "gender": info["gender"],
-            "role": role, "voice": "dara" if info["gender"] == "male" else "sophea",
+            "role": role, "voice": voice,
             "custom_voice": None, "total_speaking_time": round(info["total_time"], 1),
             "line_count": info["line_count"],
             "first_start": round(info["first_start"], 1),
-            "last_end": round(info["last_end"], 1)
-        })
+            "last_end": round(info["last_end"], 1),
+            "tts_provider": tts_provider,
+        }
+        if gem_voice:
+            actor["gemini_voice"] = gem_voice
+            actor["gemini_voice_display"] = gem_voice
+        actors.append(actor)
     return actors
 
 
