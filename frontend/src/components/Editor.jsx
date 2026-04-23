@@ -72,6 +72,10 @@ const Editor = () => {
   const [detectingChars, setDetectingChars] = useState(false);
   const [charNameModal, setCharNameModal] = useState(null); // {detections:[{speaker_id, character_name, khmer_name, confidence, reason}]}
   const [charNameEdits, setCharNameEdits] = useState({}); // speaker_id → {character_name, khmer_name}
+  // Speaker splitting (🔀 Find more characters — splits merged speakers into multiple actors)
+  const [splittingSpeakers, setSplittingSpeakers] = useState(false);
+  const [splitModal, setSplitModal] = useState(null); // {proposals:[{original_speaker_id, original_label, characters:[...]}]}
+  const [splitSelections, setSplitSelections] = useState({}); // original_speaker_id → bool (apply or skip)
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
@@ -597,6 +601,67 @@ const Editor = () => {
       setCharNameEdits({});
     } catch (e) {
       toast.error(e.response?.data?.detail || "Apply failed");
+    }
+  };
+
+  // 🔀 Find more characters — split merged speakers into multiple actors
+  const splitSpeakersByScript = async () => {
+    if (!actors.length) { toast.error("No actors yet"); return; }
+    if (!segments.some(s => s.translated)) { toast.error("Run translation first"); return; }
+    setSplittingSpeakers(true);
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/split-speakers-by-script`, {},
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 90000 }
+      );
+      const proposals = r.data?.proposals || [];
+      if (!proposals.length) {
+        toast.success("✨ No hidden characters detected — your current speakers look correct");
+        return;
+      }
+      // Default: pre-select all proposals as "apply"
+      const sel = {};
+      proposals.forEach(p => { sel[p.original_speaker_id] = true; });
+      setSplitSelections(sel);
+      setSplitModal({ proposals });
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Speaker split failed");
+    } finally {
+      setSplittingSpeakers(false);
+    }
+  };
+
+  const applySpeakerSplit = async () => {
+    if (!splitModal) return;
+    const splits = (splitModal.proposals || [])
+      .filter(p => splitSelections[p.original_speaker_id])
+      .map(p => ({
+        original_speaker_id: p.original_speaker_id,
+        characters: p.characters.map(c => ({
+          character_name: c.character_name,
+          khmer_name: c.khmer_name,
+          segment_indices: c.segment_indices,
+        })),
+      }));
+    if (!splits.length) {
+      toast.error("No splits selected");
+      return;
+    }
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/apply-speaker-split`,
+        { splits },
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 }
+      );
+      // reload project to refresh actors + segments (speaker re-assignment)
+      const proj = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
+      setActors(proj.data?.actors || actors);
+      setSegments(proj.data?.segments || segments);
+      toast.success(`🔀 Created ${r.data?.new_actors || 0} new character(s)`);
+      setSplitModal(null);
+      setSplitSelections({});
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Apply split failed");
     }
   };
 
@@ -1845,6 +1910,19 @@ const Editor = () => {
                 >
                   {detectingChars ? "🔎 Analyzing…" : "🎭 Detect character names"}
                 </button>
+                <button
+                  onClick={splitSpeakersByScript}
+                  disabled={splittingSpeakers}
+                  data-testid="split-speakers-btn"
+                  className={`px-2.5 py-1 rounded-sm text-[10px] font-bold border flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-wait ${
+                    d
+                      ? 'bg-violet-500/10 border-violet-500/40 text-violet-300 hover:bg-violet-500/20'
+                      : 'bg-violet-50 border-violet-200 text-violet-700 hover:bg-violet-100'
+                  }`}
+                  title="Voice clustering sometimes merges similar-sounding characters (e.g. two men) into one speaker. AI re-analyzes the dialogue to split them into separate actors."
+                >
+                  {splittingSpeakers ? "🔎 Splitting…" : "🔀 Find more characters"}
+                </button>
                 {actors.map((actor) => {
                   const isMale = actor.gender === 'male';
                   const actorTotal = segments.filter(s => s.speaker === actor.id).reduce((sum, s) => sum + ((s.end || 0) - (s.start || 0)), 0);
@@ -2374,6 +2452,84 @@ const Editor = () => {
                 onClick={applyCharacterNames}
                 className="px-3 py-1.5 text-[11px] font-bold rounded bg-amber-500 hover:bg-amber-600 text-white transition-colors"
               >Apply names</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🔀 Speaker-split review modal */}
+      {splitModal && (
+        <div
+          data-testid="split-speakers-modal"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={(e) => { if (e.target === e.currentTarget) setSplitModal(null); }}
+        >
+          <div className={`w-full max-w-3xl max-h-[85vh] overflow-hidden rounded-lg shadow-2xl flex flex-col ${d?'bg-zinc-900 border border-zinc-700':'bg-white border border-zinc-200'}`}>
+            <div className={`px-5 py-3 border-b flex items-center justify-between ${d?'border-zinc-700':'border-zinc-200'}`}>
+              <div>
+                <h3 className={`text-sm font-bold ${d?'text-white':'text-zinc-950'}`}>🔀 Hidden characters detected</h3>
+                <p className={`text-[11px] mt-0.5 ${d?'text-zinc-400':'text-zinc-500'}`}>
+                  AI found that some speakers contain multiple characters. Uncheck any split you don't want, then click Apply.
+                </p>
+              </div>
+              <button
+                data-testid="split-modal-close"
+                onClick={() => setSplitModal(null)}
+                className={`text-lg leading-none px-2 py-1 rounded ${d?'text-zinc-400 hover:text-white hover:bg-zinc-800':'text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100'}`}
+              >×</button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-5 py-3 space-y-4">
+              {splitModal.proposals.map((p) => (
+                <div key={p.original_speaker_id} data-testid={`split-proposal-${p.original_speaker_id}`} className={`rounded-md border p-3 ${d?'border-violet-700/50 bg-violet-900/10':'border-violet-200 bg-violet-50'}`}>
+                  <label className="flex items-center gap-2 mb-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={!!splitSelections[p.original_speaker_id]}
+                      onChange={(e) => setSplitSelections(prev => ({ ...prev, [p.original_speaker_id]: e.target.checked }))}
+                      data-testid={`split-checkbox-${p.original_speaker_id}`}
+                      className="w-4 h-4 accent-violet-500"
+                    />
+                    <span className={`text-xs font-bold ${d?'text-white':'text-zinc-950'}`}>
+                      {p.original_label} ({p.line_count} lines) → split into {p.characters.length} characters
+                    </span>
+                  </label>
+                  <div className="ml-6 space-y-2">
+                    {p.characters.map((c, ci) => (
+                      <div key={ci} className={`rounded border p-2 ${d?'border-zinc-700 bg-zinc-800/50':'border-zinc-200 bg-white'}`}>
+                        <div className="flex items-center justify-between mb-1">
+                          <div className="flex items-center gap-2">
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${d?'bg-violet-900/40 text-violet-300':'bg-violet-100 text-violet-700'}`}>
+                              {ci === 0 ? "Keeps original ID" : "New character"}
+                            </span>
+                            <span className={`text-[11px] font-bold ${d?'text-white':'text-zinc-950'}`}>
+                              {c.character_name}
+                              {c.khmer_name && <span className={`ml-1 font-normal ${d?'text-zinc-400':'text-zinc-500'}`}>· {c.khmer_name}</span>}
+                            </span>
+                          </div>
+                          <span className={`text-[10px] font-bold ${c.confidence >= 0.75 ? (d?'text-emerald-400':'text-emerald-700') : (d?'text-amber-400':'text-amber-700')}`}>
+                            {Math.round((c.confidence || 0) * 100)}% · {c.segment_indices.length} lines
+                          </span>
+                        </div>
+                        {c.reason && (
+                          <p className={`text-[10px] italic ${d?'text-zinc-400':'text-zinc-500'}`}>💡 {c.reason}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className={`px-5 py-3 border-t flex items-center justify-end gap-2 ${d?'border-zinc-700':'border-zinc-200'}`}>
+              <button
+                data-testid="split-cancel-btn"
+                onClick={() => setSplitModal(null)}
+                className={`px-3 py-1.5 text-[11px] font-bold rounded transition-colors ${d?'bg-zinc-800 text-white hover:bg-zinc-700':'bg-zinc-100 text-zinc-950 hover:bg-zinc-200'}`}
+              >Cancel</button>
+              <button
+                data-testid="split-apply-btn"
+                onClick={applySpeakerSplit}
+                className="px-3 py-1.5 text-[11px] font-bold rounded bg-violet-500 hover:bg-violet-600 text-white transition-colors"
+              >Apply splits</button>
             </div>
           </div>
         </div>

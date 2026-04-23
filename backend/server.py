@@ -2138,6 +2138,233 @@ async def apply_character_names(project_id: str, payload: dict, authorization: s
     return {"updated": updated_count, "actors": actors}
 
 
+@api_router.post("/projects/{project_id}/split-speakers-by-script")
+async def split_speakers_by_script(project_id: str, authorization: str = Header(None)):
+    """🔀 Find hidden characters within each existing speaker cluster.
+    Diarization groups similar-sounding voices into one cluster (e.g. Emperor +
+    Minister both male → merged). We ask Gemini to analyze each speaker's
+    dialogue and detect if it actually contains multiple distinct characters
+    based on content (regal language, form of address, topic, etc.).
+    Returns a proposal the user confirms before we split."""
+    from emergentintegrations.llm.chat import LlmChat, UserMessage
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    segments = project.get("segments", [])
+    actors = project.get("actors", [])
+    if not segments:
+        raise HTTPException(status_code=400, detail="No segments")
+    if not any(s.get("translated") for s in segments):
+        raise HTTPException(status_code=400, detail="Run translation first")
+
+    # Build speaker-grouped script with segment indices so Gemini can cite them
+    speaker_lines = {}  # speaker_id → [(idx, text)]
+    for i, s in enumerate(segments):
+        spk = s.get("speaker")
+        if not spk:
+            continue
+        text = (s.get("translated") or s.get("original") or "").strip()
+        if text:
+            speaker_lines.setdefault(spk, []).append((i, text))
+
+    proposals = []
+    for spk, lines in speaker_lines.items():
+        if len(lines) < 4:
+            # Too few lines to confidently split
+            continue
+        actor = next((a for a in actors if a.get("id") == spk), None)
+        gender = (actor or {}).get("gender", "female")
+
+        lines_block = "\n".join([f"[{idx}] {text}" for idx, text in lines])
+        prompt = f"""You are analyzing dialogue from a single voice cluster "{spk}" ({gender}) in a dubbed movie.
+
+Audio speaker diarization grouped these lines as one speaker based on voice similarity, but often 2-3 characters of the same gender get merged (e.g., Emperor + Minister both sound like older men).
+
+Lines (numbered [idx] is the original segment index):
+{lines_block}
+
+Task: determine if this cluster contains 1 character or multiple distinct characters, using ONLY dialogue content clues (form of address, royal/humble language, who is giving vs receiving orders, topic, tone).
+
+Return STRICT JSON — no markdown, no prose:
+{{"num_characters": N, "characters": [
+  {{"character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "segment_indices": [2, 5, 9], "confidence": 0.8, "reason": "uses regal 'we' + gives decrees"}},
+  {{"character_name": "Du Qingheng", "khmer_name": "ឌូ ឈីងហេង", "segment_indices": [0, 3, 7], "confidence": 0.75, "reason": "humble servant language + receives orders"}}
+]}}
+
+Rules:
+- If 1 character only → return {{"num_characters": 1, "characters": []}} (no split needed)
+- Every idx from the input MUST appear in exactly one character's segment_indices
+- confidence < 0.6 means "not sure" — set num_characters=1 instead
+- Only split if you find clear, consistent dialogue patterns
+"""
+
+        try:
+            chat = LlmChat(
+                api_key=EMERGENT_LLM_KEY,
+                session_id=f"split_{project_id}_{spk}_{uuid.uuid4().hex[:6]}",
+                system_message="You are a precise script analyst. Output ONLY valid JSON, no prose, no markdown fences."
+            )
+            chat.with_model("openai", "gpt-5.2")
+            response = await chat.send_message(UserMessage(text=prompt))
+        except Exception as e:
+            logger.warning(f"split-speakers: LLM failed for {spk}: {e}")
+            continue
+
+        raw = (response or "").strip()
+        if raw.startswith("```"):
+            raw = raw.strip("`")
+            if raw.lower().startswith("json"):
+                raw = raw[4:].strip()
+            raw = raw.strip("`").strip()
+        if "{" in raw and "}" in raw:
+            raw = raw[raw.index("{"): raw.rindex("}") + 1]
+
+        import json as _json
+        try:
+            parsed = _json.loads(raw)
+        except Exception as e:
+            logger.warning(f"split-speakers: JSON parse failed for {spk}: {e}")
+            continue
+
+        num = int(parsed.get("num_characters", 1) or 1)
+        if num <= 1:
+            continue
+        chars = parsed.get("characters") or []
+        if not isinstance(chars, list) or len(chars) < 2:
+            continue
+
+        # Validate: every input idx must appear exactly once in chars
+        all_indices = [idx for idx, _ in lines]
+        seen = []
+        clean_chars = []
+        for c in chars:
+            if not isinstance(c, dict):
+                continue
+            name = (c.get("character_name") or "").strip()
+            if not name:
+                continue
+            try:
+                conf = float(c.get("confidence", 0))
+            except (TypeError, ValueError):
+                conf = 0.0
+            indices = c.get("segment_indices") or []
+            # keep only valid ones
+            indices = [int(i) for i in indices if isinstance(i, (int, float)) and int(i) in all_indices]
+            if not indices:
+                continue
+            for i in indices:
+                if i in seen:
+                    continue
+                seen.append(i)
+            clean_chars.append({
+                "character_name": name,
+                "khmer_name": (c.get("khmer_name") or "").strip() or None,
+                "segment_indices": indices,
+                "confidence": max(0.0, min(1.0, conf)),
+                "reason": (c.get("reason") or "")[:200],
+            })
+        # Assign unclaimed indices to the largest character bucket (don't drop segments)
+        if clean_chars:
+            unclaimed = [i for i in all_indices if i not in seen]
+            if unclaimed:
+                biggest = max(clean_chars, key=lambda x: len(x["segment_indices"]))
+                biggest["segment_indices"] = sorted(set(biggest["segment_indices"]) | set(unclaimed))
+            if len(clean_chars) >= 2:
+                proposals.append({
+                    "original_speaker_id": spk,
+                    "original_label": (actor or {}).get("label", spk),
+                    "gender": gender,
+                    "line_count": len(lines),
+                    "characters": clean_chars,
+                })
+
+    return {"proposals": proposals}
+
+
+@api_router.post("/projects/{project_id}/apply-speaker-split")
+async def apply_speaker_split(project_id: str, payload: dict, authorization: str = Header(None)):
+    """Apply a user-confirmed speaker split. Payload:
+    {"splits": [{"original_speaker_id": "SPEAKER_01",
+                 "characters": [{"character_name":"Emperor","khmer_name":"...","segment_indices":[...]},
+                                {"character_name":"Du Qingheng","khmer_name":"...","segment_indices":[...]}]}]}
+    For each split: keep original_speaker_id as the FIRST character and create a new
+    SPEAKER_XX id for each additional character; reassign segments accordingly.
+    New actors inherit gender + voice from the original actor.
+    """
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    splits = payload.get("splits") or []
+    if not splits:
+        raise HTTPException(status_code=400, detail="No splits provided")
+
+    segments = project.get("segments", [])
+    actors = project.get("actors", [])
+    existing_ids = {a.get("id") for a in actors}
+
+    # Generate next available SPEAKER_XX ids
+    def next_speaker_id():
+        n = 0
+        while True:
+            cand = f"SPEAKER_{n:02d}"
+            if cand not in existing_ids:
+                existing_ids.add(cand)
+                return cand
+            n += 1
+
+    total_new = 0
+    for sp in splits:
+        old_id = sp.get("original_speaker_id")
+        chars = sp.get("characters") or []
+        if not old_id or len(chars) < 2:
+            continue
+        old_actor = next((a for a in actors if a.get("id") == old_id), None)
+        if not old_actor:
+            continue
+        gender = old_actor.get("gender", "female")
+        gender_tag = "Male" if gender == "male" else "Female"
+
+        # First character keeps the original actor id (relabel it)
+        first = chars[0]
+        first_name = (first.get("character_name") or "").strip()
+        old_actor["character_name"] = first_name or old_actor.get("character_name")
+        old_actor["khmer_character_name"] = (first.get("khmer_name") or "").strip() or None
+        old_actor["role"] = first_name or old_actor.get("role") or ""
+        if first_name:
+            old_actor["label"] = f"{first_name} ({gender_tag})"
+
+        # Remaining characters → new actor entries with inherited voice
+        for c in chars[1:]:
+            new_id = next_speaker_id()
+            name = (c.get("character_name") or "").strip()
+            new_actor = {
+                **{k: v for k, v in old_actor.items() if k not in ("id", "label", "character_name", "khmer_character_name", "role")},
+                "id": new_id,
+                "gender": gender,
+                "label": f"{name} ({gender_tag})" if name else f"{gender_tag} 2",
+                "character_name": name or None,
+                "khmer_character_name": (c.get("khmer_name") or "").strip() or None,
+                "role": name or "",
+            }
+            actors.append(new_actor)
+            total_new += 1
+            # Reassign segments to this new actor
+            indices = set(int(i) for i in (c.get("segment_indices") or []) if isinstance(i, (int, float)))
+            for idx in indices:
+                if 0 <= idx < len(segments) and segments[idx].get("speaker") == old_id:
+                    segments[idx]["speaker"] = new_id
+                    # invalidate cached audio since this segment now has a new speaker/voice
+                    segments[idx]["audio_path"] = None
+
+    await db.projects.update_one(
+        {"project_id": project_id},
+        {"$set": {"actors": actors, "segments": segments, "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"new_actors": total_new, "actors": actors}
+
+
 @api_router.post("/projects/{project_id}/preview-tts")
 async def preview_tts(project_id: str, req: PreviewRequest, authorization: str = Header(None)):
     import edge_tts
