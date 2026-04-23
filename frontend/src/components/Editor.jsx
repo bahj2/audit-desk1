@@ -363,28 +363,35 @@ const Editor = () => {
 
   const generateVideo = async () => {
     setProcessingMsg(burnSubs ? "Generating video with Khmer subtitles..." : "Generating dubbed video...");
-    try {
-      const r = await axios.post(`${API}/projects/${projectId}/generate-video?burn_subtitles=${burnSubs}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 });
-      // Backend always runs video gen in background now, returns status=processing immediately
-      if (r.data?.status === "processing") {
-        // Poll project status until dubbed_video_path appears (or error)
-        for (let i = 0; i < 120; i++) { // up to 10 min
-          await new Promise(res => setTimeout(res, 5000));
-          try {
-            const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
-            if (p.data?.status === "error") throw new Error("Video generation failed on server");
-            if (p.data?.dubbed_video_path) {
-              setProject(p.data);
-              loadFile(p.data.dubbed_video_path, 'video');
-              toast.success("Video ready!");
-              sendNotification("VoxiDub", "Your dubbed video is ready!");
-              return;
-            }
-          } catch (e) {
-            console.warn("poll error:", e.message);
+    // Background video polling helper — kicks in both on successful ack AND on client timeout
+    // (because the backend may have already started the bg task even if the POST ack was slow).
+    const pollForVideo = async () => {
+      for (let i = 0; i < 120; i++) { // up to 10 min (120 * 5s)
+        await new Promise(res => setTimeout(res, 5000));
+        try {
+          const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 });
+          if (p.data?.status === "error") throw new Error("Video generation failed on server");
+          if (p.data?.dubbed_video_path) {
+            setProject(p.data);
+            loadFile(p.data.dubbed_video_path, 'video');
+            toast.success("Video ready!");
+            sendNotification("VoxiDub", "Your dubbed video is ready!");
+            return true;
           }
+        } catch (e) {
+          console.warn("poll error:", e.message);
         }
-        toast.error("Video generation timed out. Please refresh the page to see the result.");
+      }
+      toast.error("Video generation timed out. Please refresh the page to see the result.");
+      return false;
+    };
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/generate-video?burn_subtitles=${burnSubs}`, {},
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 120000 } // 2min ack timeout
+      );
+      if (r.data?.status === "processing") {
+        await pollForVideo();
       } else {
         // Legacy sync response
         setProject(r.data);
@@ -393,9 +400,17 @@ const Editor = () => {
         sendNotification("VoxiDub", "Your dubbed video is ready!");
       }
     } catch (e) {
-      const detail = e.response?.data?.detail || e.message || "unknown";
-      const status = e.response?.status || "?";
-      toast.error(`Video generation failed (${status}): ${String(detail).slice(0, 120)}`);
+      // Network/ingress timeout? The backend may have still started the bg task —
+      // fall back to polling so the user isn't abandoned mid-generation.
+      const msg = e.response?.data?.detail || e.message || "";
+      const isTimeout = e.code === "ECONNABORTED" || String(msg).toLowerCase().includes("timeout");
+      if (isTimeout) {
+        toast.info("Still starting video generation… polling for result");
+        await pollForVideo();
+      } else {
+        const status = e.response?.status || "?";
+        toast.error(`Video generation failed (${status}): ${String(msg).slice(0, 120)}`);
+      }
     }
     finally { setProcessingMsg(null); }
   };
