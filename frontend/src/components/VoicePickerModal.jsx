@@ -6,9 +6,9 @@ import { API } from "./constants";
 
 // Fallback hardcoded voices (used if API fails)
 const FALLBACK_VOICES = {
-  km: { name: "Khmer", male: [{ id: "dara", name: "Piseth (Boy)", code: "km-KH-PisethNeural" }, { id: "mms_khmer", name: "Meta AI (Boy)", code: "mms-tts-khm" }], female: [{ id: "sophea", name: "Sreymom (Girl)", code: "km-KH-SreymomNeural" }, { id: "mms_khmer_f", name: "Meta AI (Girl)", code: "mms-tts-khm-f" }] },
-  en: { name: "English", male: [{ id: "en_m1", name: "Guy (Boy)", code: "en-US-GuyNeural" }], female: [{ id: "en_f1", name: "Jenny (Girl)", code: "en-US-JennyNeural" }] },
-  th: { name: "Thai", male: [{ id: "th_m1", name: "Niwat (Boy)", code: "th-TH-NiwatNeural" }], female: [{ id: "th_f1", name: "Premwadee (Girl)", code: "th-TH-PremwadeeNeural" }] },
+  km: { name: "Khmer", male: [{ id: "dara", name: "Piseth (Male)", code: "km-KH-PisethNeural" }, { id: "mms_khmer", name: "Meta AI (Male)", code: "mms-tts-khm" }], female: [{ id: "sophea", name: "Sreymom (Female)", code: "km-KH-SreymomNeural" }, { id: "mms_khmer_f", name: "Meta AI (Female)", code: "mms-tts-khm-f" }] },
+  en: { name: "English", male: [{ id: "en_m1", name: "Guy (Male)", code: "en-US-GuyNeural" }], female: [{ id: "en_f1", name: "Jenny (Female)", code: "en-US-JennyNeural" }] },
+  th: { name: "Thai", male: [{ id: "th_m1", name: "Niwat (Male)", code: "th-TH-NiwatNeural" }], female: [{ id: "th_f1", name: "Premwadee (Female)", code: "th-TH-PremwadeeNeural" }] },
 };
 
 // Language display names
@@ -243,8 +243,8 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
 
   // Add Khmer MMS voices at the top of km section
   const khmerMMS = [
-    { id: "mms_khmer", name: "Meta AI (Boy)", voice: "mms-tts-khm", isMMS: true },
-    { id: "mms_khmer_f", name: "Meta AI (Girl)", voice: "mms-tts-khm-f", isMMS: true },
+    { id: "mms_khmer", name: "Meta AI (Male)", voice: "mms-tts-khm", isMMS: true },
+    { id: "mms_khmer_f", name: "Meta AI (Female)", voice: "mms-tts-khm-f", isMMS: true },
   ];
 
   return (

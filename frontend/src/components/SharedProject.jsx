@@ -131,7 +131,7 @@ const SharedProject = () => {
                       <td className={`px-4 py-2 ${d?'text-zinc-300':'text-zinc-700'}`}>{seg.translated}</td>
                       <td className="px-4 py-2">
                         <span className={`text-[10px] font-bold ${seg.gender === 'male' ? 'text-blue-600' : 'text-pink-600'}`}>
-                          {seg.gender === 'male' ? 'Boy' : 'Girl'}
+                          {seg.gender === 'male' ? 'Male' : 'Female'}
                         </span>
                       </td>
                     </tr>

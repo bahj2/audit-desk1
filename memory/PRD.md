@@ -34,6 +34,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Audio-only projects can now use WaveformTimeline + Snap-to-Voice (previously gated to video only) (2026-04-22)
 - [x] **Smart per-segment cache invalidation** — editing text/style/speed on ONE segment clears only that segment's `audio_path`; other segments keep their cache, so "Generate Audio" only re-synthesizes the edited one (saves Gemini/Kiri quota) (2026-04-23)
 - [x] **Canvas speed is authoritative (no more auto-compress)** — replaced `fit_audio_to_duration`'s auto speed-up with trim-only; Kiri clone/standard voices now apply user's per-segment canvas speed via ffmpeg atempo; overflow audio is trimmed, not speed-changed (2026-04-23)
+- [x] **Remove age-implying "Boy/Girl" labels → neutral "Male/Female"** — voice detection used to tag speakers as "Student (Girl)" / "Tutor (Boy)"; now "(Male)/(Female)" throughout backend + frontend. Migrated 3 existing projects in MongoDB (2026-04-23)
 
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project (main, preload, license, splash, build scripts)

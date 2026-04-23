@@ -118,10 +118,10 @@ const VoiceReplaceTool = ({ token, d }) => {
   useEffect(() => {
     axios.get(`${API}/edge-voices`).then(r => {
       const flat = [];
-      flat.push({ value: "mms_khmer", label: "Meta AI (Boy) - Khmer" });
-      flat.push({ value: "mms_khmer_f", label: "Meta AI (Girl) - Khmer" });
-      flat.push({ value: "dara", label: "Piseth (Boy) - Khmer" });
-      flat.push({ value: "sophea", label: "Sreymom (Girl) - Khmer" });
+      flat.push({ value: "mms_khmer", label: "Meta AI (Male) - Khmer" });
+      flat.push({ value: "mms_khmer_f", label: "Meta AI (Female) - Khmer" });
+      flat.push({ value: "dara", label: "Piseth (Male) - Khmer" });
+      flat.push({ value: "sophea", label: "Sreymom (Female) - Khmer" });
       for (const lang of (r.data.languages || [])) {
         if (lang.code === "km") continue;
         const langName = LANG_NAMES[lang.code] || lang.code.toUpperCase();
@@ -132,10 +132,10 @@ const VoiceReplaceTool = ({ token, d }) => {
       setAllVoices(flat);
     }).catch(() => {
       setAllVoices([
-        { value: "dara", label: "Piseth (Boy) - Khmer" },
-        { value: "sophea", label: "Sreymom (Girl) - Khmer" },
-        { value: "mms_khmer", label: "Meta AI (Boy) - Khmer" },
-        { value: "mms_khmer_f", label: "Meta AI (Girl) - Khmer" },
+        { value: "dara", label: "Piseth (Male) - Khmer" },
+        { value: "sophea", label: "Sreymom (Female) - Khmer" },
+        { value: "mms_khmer", label: "Meta AI (Male) - Khmer" },
+        { value: "mms_khmer_f", label: "Meta AI (Female) - Khmer" },
       ]);
     });
   }, []);
@@ -388,10 +388,10 @@ const TTSTool = ({ token, d }) => {
   useEffect(() => {
     axios.get(`${API}/edge-voices`).then(r => {
       const flat = [];
-      flat.push({ value: "mms_khmer", label: "Meta AI (Boy) - Khmer" });
-      flat.push({ value: "mms_khmer_f", label: "Meta AI (Girl) - Khmer" });
-      flat.push({ value: "dara", label: "Piseth (Boy) - Khmer" });
-      flat.push({ value: "sophea", label: "Sreymom (Girl) - Khmer" });
+      flat.push({ value: "mms_khmer", label: "Meta AI (Male) - Khmer" });
+      flat.push({ value: "mms_khmer_f", label: "Meta AI (Female) - Khmer" });
+      flat.push({ value: "dara", label: "Piseth (Male) - Khmer" });
+      flat.push({ value: "sophea", label: "Sreymom (Female) - Khmer" });
       for (const lang of (r.data.languages || [])) {
         if (lang.code === "km") continue;
         const langName = LANG_NAMES[lang.code] || lang.code.toUpperCase();
@@ -402,9 +402,9 @@ const TTSTool = ({ token, d }) => {
       setAllVoices(flat);
     }).catch(() => {
       setAllVoices([
-        { value: "dara", label: "Piseth (Boy) - Khmer" },
-        { value: "sophea", label: "Sreymom (Girl) - Khmer" },
-        { value: "mms_khmer", label: "Meta AI (Boy) - Khmer" },
+        { value: "dara", label: "Piseth (Male) - Khmer" },
+        { value: "sophea", label: "Sreymom (Female) - Khmer" },
+        { value: "mms_khmer", label: "Meta AI (Male) - Khmer" },
       ]);
     });
   }, []);
