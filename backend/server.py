@@ -888,43 +888,51 @@ def apply_voice_effect(audio_seg: 'AudioSegment', effect_id: str) -> 'AudioSegme
 
 
 def fit_audio_to_duration(audio, target_duration_ms: int):
+    """DEPRECATED behavior — kept as alias of trim_to_duration after the user
+    requested that the app stop auto-compressing speech to fit the slot.
+    Canvas speed is now the single source of truth (see apply_canvas_speed)."""
+    return trim_to_duration(audio, target_duration_ms)
+
+
+def trim_to_duration(audio, target_duration_ms: int):
+    """Hard-trim audio if it overflows its timeline slot.
+    We never auto-compress — the user's canvas speed slider is authoritative."""
     if target_duration_ms <= 0 or len(audio) <= target_duration_ms:
         return audio
-    speed_factor = len(audio) / target_duration_ms
-    if speed_factor > 2.5:
-        speed_factor = 2.5
-    if speed_factor < 1.05:
-        return audio
-    # Use FFmpeg atempo for fast processing instead of pydub.speedup()
+    return audio[:target_duration_ms]
+
+
+def apply_canvas_speed(audio, user_speed):
+    """Apply the user's per-segment canvas speed slider via ffmpeg atempo.
+    Called AFTER TTS synthesis for providers that don't accept a rate param
+    natively (Kiri clone, Kiri standard voices). Range 0.5 – 2.0 is safe."""
     try:
-        import io
+        sp = float(user_speed)
+    except (TypeError, ValueError):
+        return audio
+    if abs(sp - 1.0) < 0.01:
+        return audio
+    sp = max(0.5, min(2.0, sp))
+    try:
         from pydub import AudioSegment
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_in:
             audio.export(tmp_in.name, format="wav")
             in_path = tmp_in.name
-        out_path = in_path.replace(".wav", "_fast.wav")
-        # Build atempo filter chain (atempo supports 0.5-2.0 range, chain for higher)
-        filters = []
-        remaining = speed_factor
-        while remaining > 2.0:
-            filters.append("atempo=2.0")
-            remaining /= 2.0
-        filters.append(f"atempo={remaining:.4f}")
-        filter_str = ",".join(filters)
-        cmd = ["ffmpeg", "-y", "-i", in_path, "-af", filter_str, "-ac", "1", "-ar", "24000", out_path]
+        out_path = in_path.replace(".wav", "_cs.wav")
+        cmd = ["ffmpeg", "-y", "-i", in_path, "-af", f"atempo={sp:.4f}", "-ac", "1", "-ar", "24000", out_path]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         if result.returncode == 0 and os.path.exists(out_path):
-            fitted = AudioSegment.from_file(out_path)
-            os.unlink(in_path)
+            out = AudioSegment.from_file(out_path)
             os.unlink(out_path)
-            return fitted
-        os.unlink(in_path)
+            os.unlink(in_path)
+            return out
+        if os.path.exists(in_path):
+            os.unlink(in_path)
         if os.path.exists(out_path):
             os.unlink(out_path)
-        return audio[:target_duration_ms]
     except Exception as e:
-        logger.warning(f"FFmpeg atempo failed, truncating: {e}")
-        return audio[:target_duration_ms]
+        logger.warning(f"apply_canvas_speed failed, returning original: {e}")
+    return audio
 
 
 # --- Constants ---
@@ -2097,6 +2105,8 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 audio_bytes = await synthesize_kiri_clone(text=seg["translated"], voice_clone_id=int(clone_id), jwt=clone_jwt)
                 audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
                 audio_seg = normalize_tts_loudness(audio_seg)
+                # Enforce user's canvas speed (Kiri ignores speed param natively)
+                audio_seg = apply_canvas_speed(audio_seg, seg_speed)
             except Exception as e:
                 logger.warning(f"Kiri CLONE failed (jwt may be expired): {str(e)[:200]}")
         elif KIRI_TTS_API_KEY and actor.get("kiri_voice"):
@@ -2104,6 +2114,8 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 audio_bytes = await synthesize_kiri_tts(text=seg["translated"], voice_name=actor["kiri_voice"])
                 audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
                 audio_seg = normalize_tts_loudness(audio_seg)
+                # Enforce user's canvas speed (Kiri ignores speed param natively)
+                audio_seg = apply_canvas_speed(audio_seg, seg_speed)
             except Exception as e:
                 logger.warning(f"Kiri TTS failed for segment {segment_idx}, will try Gemini/Edge: {str(e)[:150]}")
 
@@ -2449,8 +2461,10 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             )
                             audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
                             audio_seg = normalize_tts_loudness(audio_seg)
+                            # Enforce user's canvas speed (Kiri ignores speed param natively)
+                            audio_seg = apply_canvas_speed(audio_seg, seg_speed)
                             if seg_duration_ms > 0:
-                                audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
+                                audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
                             return (seg, audio_seg)
                         except Exception as e:
                             logger.warning(f"Kiri CLONE attempt {attempt+1}/2 failed: {str(e)[:150]}")
@@ -2467,8 +2481,10 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             )
                             audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
                             audio_seg = normalize_tts_loudness(audio_seg)
+                            # Enforce user's canvas speed (Kiri ignores speed param natively)
+                            audio_seg = apply_canvas_speed(audio_seg, seg_speed)
                             if seg_duration_ms > 0:
-                                audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
+                                audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
                             return (seg, audio_seg)
                         except Exception as e:
                             logger.warning(f"Kiri TTS attempt {attempt+1}/2 failed: {str(e)[:150]}")

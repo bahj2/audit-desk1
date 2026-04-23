@@ -32,6 +32,8 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] **Drag-and-drop audio onto waveform segment** — live highlight + direct upload to that segment (2026-04-22)
 - [x] **Fix dead `run_demucs_chunked` reference** in /api/tools/voice-replace (2026-04-22)
 - [x] Audio-only projects can now use WaveformTimeline + Snap-to-Voice (previously gated to video only) (2026-04-22)
+- [x] **Smart per-segment cache invalidation** — editing text/style/speed on ONE segment clears only that segment's `audio_path`; other segments keep their cache, so "Generate Audio" only re-synthesizes the edited one (saves Gemini/Kiri quota) (2026-04-23)
+- [x] **Canvas speed is authoritative (no more auto-compress)** — replaced `fit_audio_to_duration`'s auto speed-up with trim-only; Kiri clone/standard voices now apply user's per-segment canvas speed via ffmpeg atempo; overflow audio is trimmed, not speed-changed (2026-04-23)
 
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project (main, preload, license, splash, build scripts)
@@ -60,6 +62,6 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - Disk usage at 6.9GB/9.8GB as of 2026-04-22 — keep an eye on /app
 
 ## Tests
-- `backend/tests/test_vad_and_speed.py` — 7 unit tests (VAD helpers, fit_audio_to_duration)
+- `backend/tests/test_vad_and_speed.py` — 9 unit tests (VAD helpers, trim_to_duration, apply_canvas_speed)
 - `backend/tests/test_iteration15_vad_speed_dragdrop.py` — 9 integration tests
-- All 16 pass as of 2026-04-22
+- All 18 pass as of 2026-04-23

@@ -643,7 +643,14 @@ const Editor = () => {
   };
 
   const updateSegment = async (idx, field, value) => {
-    const updated = [...segments]; updated[idx][field] = value; setSegments(updated);
+    const updated = [...segments]; updated[idx][field] = value;
+    // Fields that are BAKED into TTS audio → invalidate cache so the next
+    // "Generate Audio" run regenerates ONLY this segment (others keep cache).
+    // effect + volume are applied at mix-time → no invalidation needed.
+    if (field === "translated" || field === "style" || field === "speed") {
+      updated[idx].audio_path = null;
+    }
+    setSegments(updated);
     setSaveStatus("saving");
     try {
       await axios.patch(`${API}/projects/${projectId}`, { segments: updated }, { headers: { Authorization: `Bearer ${token}` } });
@@ -1058,7 +1065,8 @@ const Editor = () => {
   // Update per-segment delivery style (drama, movie, news, angry, whisper, etc.) — Gemini only.
   const handleSegmentStyleChange = async (idx, styleId) => {
     if (idx < 0 || idx >= segments.length) return;
-    const updated = segments.map((s, i) => (i === idx ? { ...s, style: styleId || null } : s));
+    // Style is baked into TTS (Gemini inline prompting) → invalidate cache
+    const updated = segments.map((s, i) => (i === idx ? { ...s, style: styleId || null, audio_path: null } : s));
     setSegments(updated);
     await savePatch({ segments: updated });
   };
@@ -1087,11 +1095,12 @@ const Editor = () => {
   // Update per-segment speed multiplier (0.5-2.0) from properties panel
   const handleSegmentSpeedChange = (idx, newSpeed) => {
     const clamped = Math.max(0.5, Math.min(2.0, Number(newSpeed) || 1.0));
-    setSegments((prev) => prev.map((s, i) => (i === idx ? { ...s, speed: clamped } : s)));
+    // Canvas speed is baked into TTS → invalidate cache so regen uses new speed
+    setSegments((prev) => prev.map((s, i) => (i === idx ? { ...s, speed: clamped, audio_path: null } : s)));
     if (speedSaveTimerRef.current) clearTimeout(speedSaveTimerRef.current);
     setSaveStatus("saving");
     speedSaveTimerRef.current = setTimeout(async () => {
-      const updated = segments.map((s, i) => (i === idx ? { ...s, speed: clamped } : s));
+      const updated = segments.map((s, i) => (i === idx ? { ...s, speed: clamped, audio_path: null } : s));
       await savePatch({ segments: updated });
     }, 600);
   };
@@ -2248,7 +2257,8 @@ const Editor = () => {
           })()}
           onClose={() => setSelectedSegmentIdx(null)}
           onTextChange={(newText) => {
-            setSegments(prev => prev.map((s, i) => i === selectedSegmentIdx ? { ...s, translated: newText } : s));
+            // Text is baked into TTS → invalidate cache so regen uses new text
+            setSegments(prev => prev.map((s, i) => i === selectedSegmentIdx ? { ...s, translated: newText, audio_path: null } : s));
           }}
           onTextSave={async () => {
             try {

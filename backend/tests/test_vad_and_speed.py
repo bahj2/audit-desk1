@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from server import _run_silencedetect, _silences_to_voice_regions, _get_audio_duration, fit_audio_to_duration  # noqa: E402
+from server import _run_silencedetect, _silences_to_voice_regions, _get_audio_duration, fit_audio_to_duration, trim_to_duration, apply_canvas_speed  # noqa: E402
 
 
 def _make_wav_with_silences(path: str):
@@ -95,13 +95,40 @@ def test_fit_audio_to_duration_noop_short_audio():
 
 
 def test_fit_audio_to_duration_speeds_up():
-    """If audio is ~2x the target, output should be roughly target length."""
+    """Legacy test: 2s audio fit to 1s slot → exactly 1s (now via trim, not compress)."""
     from pydub import AudioSegment
-    # synth 2-second sine → fit to 1 second
     silent = AudioSegment.silent(duration=2000)
     out = fit_audio_to_duration(silent, 1000)
-    # atempo=2.0 brings it close to 1000 ms; allow 25% margin for codec rounding
-    assert 750 <= len(out) <= 1250, f"got {len(out)}ms, want ~1000ms"
+    # user requested trim-not-compress — output should be exactly target length
+    assert 950 <= len(out) <= 1050, f"got {len(out)}ms, want ~1000ms"
+
+
+def test_trim_to_duration_never_compresses():
+    """Canvas speed is authoritative — overflowing audio is TRIMMED, never speed-changed."""
+    from pydub.generators import Sine
+    # 3s tone → 2s slot should become 2s by truncation (not by 1.5x compress)
+    tone = Sine(440).to_audio_segment(duration=3000)
+    out = trim_to_duration(tone, 2000)
+    assert 1990 <= len(out) <= 2010, f"got {len(out)}ms, want ~2000ms (trim, not compress)"
+    # short audio: no change
+    short = Sine(440).to_audio_segment(duration=500)
+    out2 = trim_to_duration(short, 2000)
+    assert len(out2) == 500, f"short audio must not be padded, got {len(out2)}ms"
+
+
+def test_apply_canvas_speed_respects_user_value():
+    """User's canvas speed slider is the source of truth — 1.5x must give ~2/3 duration."""
+    from pydub.generators import Sine
+    tone = Sine(440).to_audio_segment(duration=3000)
+    fast = apply_canvas_speed(tone, 1.5)
+    # 3000 / 1.5 = 2000 ms, allow ±5% ffmpeg rounding
+    assert 1900 <= len(fast) <= 2100, f"1.5x: got {len(fast)}ms, want ~2000ms"
+    slow = apply_canvas_speed(tone, 0.5)
+    # 3000 / 0.5 = 6000 ms, allow ±5%
+    assert 5700 <= len(slow) <= 6300, f"0.5x: got {len(slow)}ms, want ~6000ms"
+    # speed = 1.0 must be a no-op (no ffmpeg call overhead)
+    same = apply_canvas_speed(tone, 1.0)
+    assert len(same) == len(tone), "speed=1.0 must be a no-op"
 
 
 # ---- Density/fit math sanity (mirrors the frontend meter) ----
