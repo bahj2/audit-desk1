@@ -266,6 +266,75 @@ const Editor = () => {
     finally { setProcessingMsg(null); stopProgressPoll(); }
   };
 
+  // One-click "Upgrade & Generate with my Clone" flow:
+  //   1. Read KiriTTS session from localStorage (must be connected already)
+  //   2. Assign Kiri clones to actors by matching gender (skip already-assigned)
+  //   3. Trigger Generate Audio (background)
+  //   4. After audio completes → auto-trigger Generate Video
+  const generateWithMyClone = async () => {
+    // Step 1: check Kiri connection
+    let kiriSession = null;
+    try {
+      const raw = localStorage.getItem("voxidub_kiri_session");
+      kiriSession = raw ? JSON.parse(raw) : null;
+    } catch { kiriSession = null; }
+
+    if (!kiriSession?.clones?.length) {
+      toast.error("Connect KiriTTS first: open any segment → Voice → 🔐 Connect KiriTTS", { duration: 5000 });
+      return;
+    }
+    if (!actors.length) { toast.error("No actors detected yet"); return; }
+
+    // Step 2: assign clones to matching-gender actors (overwrites whatever they had)
+    const cloneMales = kiriSession.clones.filter(c => (c.gender || "MALE") === "MALE");
+    const cloneFemales = kiriSession.clones.filter(c => (c.gender || "MALE") === "FEMALE");
+    let cmIdx = 0, cfIdx = 0;
+    let assigned = 0;
+    const updated = actors.map(actor => {
+      const isMale = (actor.gender || "").toLowerCase() === "male";
+      const pool = isMale ? cloneMales : cloneFemales;
+      const idx = isMale ? cmIdx : cfIdx;
+      if (idx >= pool.length) return actor; // no more clones of this gender
+      const c = pool[idx];
+      if (isMale) cmIdx++; else cfIdx++;
+      assigned++;
+      return {
+        ...actor,
+        tts_provider: "kiri",
+        kiri_clone_id: c.id,
+        kiri_clone_jwt: kiriSession.jwt,
+        kiri_voice_display: c.name,
+        kiri_voice: null,
+        gemini_voice: null,
+        gcloud_voice: null,
+      };
+    });
+    if (assigned === 0) {
+      toast.error(`No gender-matching clones. You have ${cloneMales.length} male + ${cloneFemales.length} female clones.`);
+      return;
+    }
+    setActors(updated);
+    const savedOk = await savePatch({ actors: updated });
+    if (!savedOk) { toast.error("Couldn't save clone assignment — try again"); return; }
+    toast.success(`🎤 Assigned ${assigned} clone voice(s) → generating audio…`, { duration: 3000 });
+
+    // Step 3: trigger audio generation
+    await generateAudio();
+
+    // Step 4: after audio completes, auto-trigger video
+    // (generateAudio already waits for completion via its own polling)
+    if (project?.file_type === "video") {
+      // small delay so audioUrl state has time to update
+      await new Promise(res => setTimeout(res, 800));
+      try {
+        await generateVideo();
+        toast.success("🎬 Video ready with your voice clone!", { duration: 4000 });
+      } catch (e) {
+        toast.error(`Video step failed: ${e.message || "see console"}`);
+      }
+    }
+  };
+
   const generateVideo = async () => {
     setProcessingMsg(burnSubs ? "Generating video with Khmer subtitles..." : "Generating dubbed video...");
     try {
@@ -1488,10 +1557,30 @@ const Editor = () => {
             </label>
 
             {segments.some(s => s.translated || s.custom_audio) && (
-              <button onClick={generateAudio} disabled={!!processingMsg} data-testid="generate-audio-btn"
-                className="w-full py-2.5 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold rounded-sm hover:bg-emerald-100 transition-all disabled:opacity-40">
-                <SpeakerHigh className="w-3.5 h-3.5 inline mr-1" /> Generate Khmer Audio
-              </button>
+              <>
+                <button onClick={generateAudio} disabled={!!processingMsg} data-testid="generate-audio-btn"
+                  className="w-full py-2.5 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold rounded-sm hover:bg-emerald-100 transition-all disabled:opacity-40">
+                  <SpeakerHigh className="w-3.5 h-3.5 inline mr-1" /> Generate Khmer Audio
+                </button>
+
+                {/* One-tap clone+generate: assigns Kiri clones to matching-gender actors, then audio, then video */}
+                <button
+                  onClick={generateWithMyClone}
+                  disabled={!!processingMsg}
+                  data-testid="generate-with-clone-btn"
+                  className={`w-full py-2.5 border text-xs font-bold rounded-sm transition-all disabled:opacity-40 flex items-center justify-center gap-1.5 ${
+                    d
+                      ? 'bg-pink-500/10 border-pink-500/50 text-pink-300 hover:bg-pink-500/20'
+                      : 'bg-pink-50 border-pink-300 text-pink-700 hover:bg-pink-100'
+                  }`}
+                >
+                  <span>🎤</span>
+                  <span>Generate with My Clone</span>
+                </button>
+                <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
+                  Auto-assigns Kiri clone voices to actors → Audio → Video
+                </p>
+              </>
             )}
 
             {audioUrl && project?.file_type === 'video' && (
