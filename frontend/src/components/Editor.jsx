@@ -313,8 +313,26 @@ const Editor = () => {
       toast.error(`No gender-matching clones. You have ${cloneMales.length} male + ${cloneFemales.length} female clones.`);
       return;
     }
+
+    // CRITICAL: clear any cached per-segment audio (from previous Preview/Regenerate)
+    // so the backend actually re-synthesizes with the new Kiri clone voice instead of
+    // reusing the old Edge/Gemini-generated files.
+    // Only clear segments where the actor changed (so per-segment voice_override users
+    // don't lose their manually-cached audio).
+    const changedActorIds = new Set(
+      updated
+        .filter((a, i) => a.tts_provider !== actors[i].tts_provider || a.kiri_clone_id !== actors[i].kiri_clone_id)
+        .map(a => a.id)
+    );
+    const clearedSegments = segments.map(s => (
+      changedActorIds.has(s.speaker) && !s.voice_override && !s.custom_audio
+        ? { ...s, audio_path: null }
+        : s
+    ));
+    setSegments(clearedSegments);
+
     setActors(updated);
-    const savedOk = await savePatch({ actors: updated });
+    const savedOk = await savePatch({ actors: updated, segments: clearedSegments });
     if (!savedOk) { toast.error("Couldn't save clone assignment — try again"); return; }
     toast.success(`🎤 Assigned ${assigned} clone voice(s) → generating audio…`, { duration: 3000 });
 
@@ -480,9 +498,24 @@ const Editor = () => {
       return patch ? { ...actor, ...patch } : actor;
     });
 
+    // Clear cached audio for segments belonging to actors whose voice actually changed
+    const changedIds = new Set(
+      updated
+        .filter((a, i) => a.tts_provider !== actors[i].tts_provider
+                     || a.gemini_voice !== actors[i].gemini_voice
+                     || a.kiri_clone_id !== actors[i].kiri_clone_id
+                     || a.voice !== actors[i].voice)
+        .map(a => a.id)
+    );
+    const clearedSegs = segments.map(s => (
+      changedIds.has(s.speaker) && !s.voice_override && !s.custom_audio
+        ? { ...s, audio_path: null }
+        : s
+    ));
+    setSegments(clearedSegs);
     setActors(updated);
-    const ok = await savePatch({ actors: updated });
-    const assigned = updated.filter((a, i) => a.tts_provider !== actors[i].tts_provider || a.gemini_voice !== actors[i].gemini_voice || a.kiri_clone_id !== actors[i].kiri_clone_id).length;
+    const ok = await savePatch({ actors: updated, segments: clearedSegs });
+    const assigned = changedIds.size;
     if (ok) {
       toast.success(`🤖 Auto-matched ${assigned}/${actors.length} actors by gender`);
     }
@@ -531,30 +564,39 @@ const Editor = () => {
     // Actor-wide change (old behavior)
     const actorId = voicePickerActorId;
     if (!actorId) return;
+
+    let updated;
+    let toastMsg = "";
     if (voiceData.provider === "edge" || voiceData.provider === "mms") {
-      const updated = actors.map(a => a.id === actorId ? { ...a, voice: voiceData.voiceId, tts_provider: "edge", gcloud_voice: null, gcloud_language: null, gemini_voice: null } : a);
-      setActors(updated);
-      try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
-      toast.success(`Voice: ${voiceData.voiceName}`);
+      updated = actors.map(a => a.id === actorId ? { ...a, voice: voiceData.voiceId, tts_provider: "edge", gcloud_voice: null, gcloud_language: null, gemini_voice: null, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null } : a);
+      toastMsg = `Voice: ${voiceData.voiceName}`;
     } else if (voiceData.provider === "gcloud") {
-      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gcloud", gcloud_voice: voiceData.voiceName, gcloud_language: voiceData.languageCode, gemini_voice: null } : a);
-      setActors(updated);
-      try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
-      toast.success(`Google Voice: ${voiceData.voiceName}`);
+      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gcloud", gcloud_voice: voiceData.voiceName, gcloud_language: voiceData.languageCode, gemini_voice: null, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null } : a);
+      toastMsg = `Google Voice: ${voiceData.voiceName}`;
     } else if (voiceData.provider === "gemini") {
-      const updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gemini", gemini_voice: voiceData.voiceId, gemini_voice_display: voiceData.voiceName, gcloud_voice: null, gcloud_language: null, kiri_voice: null } : a);
-      setActors(updated);
-      try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
-      toast.success(`Gemini Voice: ${voiceData.voiceName}`);
+      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "gemini", gemini_voice: voiceData.voiceId, gemini_voice_display: voiceData.voiceName, gcloud_voice: null, gcloud_language: null, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null } : a);
+      toastMsg = `Gemini Voice: ${voiceData.voiceName}`;
     } else if (voiceData.provider === "kiri") {
       const patch = voiceData.kiri_clone_id
         ? { tts_provider: "kiri", kiri_voice: null, kiri_voice_display: voiceData.voiceName, kiri_clone_id: voiceData.kiri_clone_id, kiri_clone_jwt: voiceData.kiri_clone_jwt, gemini_voice: null, gcloud_voice: null, gcloud_language: null }
         : { tts_provider: "kiri", kiri_voice: voiceData.voiceId, kiri_voice_display: voiceData.voiceName, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null };
-      const updated = actors.map(a => a.id === actorId ? { ...a, ...patch } : a);
-      setActors(updated);
-      try { await axios.patch(`${API}/projects/${projectId}`, { actors: updated }, { headers: { Authorization: `Bearer ${token}` } }); } catch (err) { console.warn("Save failed:", err.message); }
-      toast.success(`${voiceData.kiri_clone_id ? "Kiri Clone" : "Kiri Voice"}: ${voiceData.voiceName}`);
+      updated = actors.map(a => a.id === actorId ? { ...a, ...patch } : a);
+      toastMsg = `${voiceData.kiri_clone_id ? "Kiri Clone" : "Kiri Voice"}: ${voiceData.voiceName}`;
     }
+    if (!updated) return;
+
+    // Clear cached audio for segments of this actor (keep per-segment overrides and customs)
+    const clearedSegs = segments.map(s => (
+      s.speaker === actorId && !s.voice_override && !s.custom_audio
+        ? { ...s, audio_path: null }
+        : s
+    ));
+    setSegments(clearedSegs);
+    setActors(updated);
+    try {
+      await axios.patch(`${API}/projects/${projectId}`, { actors: updated, segments: clearedSegs }, { headers: { Authorization: `Bearer ${token}` } });
+    } catch (err) { console.warn("Save failed:", err.message); }
+    toast.success(toastMsg);
   };
 
   const startRecording = async (segIdx, actorId) => {
