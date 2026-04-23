@@ -1821,8 +1821,8 @@ const Editor = () => {
                               className={`text-[9px] font-bold border-none outline-none cursor-pointer rounded px-1 py-0.5 ${
                                 isMale ? (d ? 'bg-blue-900/50 text-blue-300' : 'bg-blue-100 text-blue-700') : (d ? 'bg-pink-900/50 text-pink-300' : 'bg-pink-100 text-pink-700')
                               }`}>
-                              <option value="female">Girl</option>
-                              <option value="male">Boy</option>
+                              <option value="female">Female</option>
+                              <option value="male">Male</option>
                             </select>
                             {actor.role && (
                               <span className={`text-[8px] px-1 py-0.5 rounded font-medium ${d?'bg-cyan-900/30 text-cyan-300':'bg-cyan-50 text-cyan-700'}`} data-testid={`actor-role-${actor.id}`}>
