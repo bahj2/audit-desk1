@@ -269,12 +269,39 @@ const Editor = () => {
   const generateVideo = async () => {
     setProcessingMsg(burnSubs ? "Generating video with Khmer subtitles..." : "Generating dubbed video...");
     try {
-      const r = await axios.post(`${API}/projects/${projectId}/generate-video?burn_subtitles=${burnSubs}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
-      setProject(r.data);
-      if (r.data.dubbed_video_path) loadFile(r.data.dubbed_video_path, 'video');
-      toast.success("Video ready!");
-      sendNotification("VoxiDub", "Your dubbed video is ready!");
-    } catch { toast.error("Video generation failed"); }
+      const r = await axios.post(`${API}/projects/${projectId}/generate-video?burn_subtitles=${burnSubs}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 });
+      // Backend always runs video gen in background now, returns status=processing immediately
+      if (r.data?.status === "processing") {
+        // Poll project status until dubbed_video_path appears (or error)
+        for (let i = 0; i < 120; i++) { // up to 10 min
+          await new Promise(res => setTimeout(res, 5000));
+          try {
+            const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
+            if (p.data?.status === "error") throw new Error("Video generation failed on server");
+            if (p.data?.dubbed_video_path) {
+              setProject(p.data);
+              loadFile(p.data.dubbed_video_path, 'video');
+              toast.success("Video ready!");
+              sendNotification("VoxiDub", "Your dubbed video is ready!");
+              return;
+            }
+          } catch (e) {
+            console.warn("poll error:", e.message);
+          }
+        }
+        toast.error("Video generation timed out. Please refresh the page to see the result.");
+      } else {
+        // Legacy sync response
+        setProject(r.data);
+        if (r.data.dubbed_video_path) loadFile(r.data.dubbed_video_path, 'video');
+        toast.success("Video ready!");
+        sendNotification("VoxiDub", "Your dubbed video is ready!");
+      }
+    } catch (e) {
+      const detail = e.response?.data?.detail || e.message || "unknown";
+      const status = e.response?.status || "?";
+      toast.error(`Video generation failed (${status}): ${String(detail).slice(0, 120)}`);
+    }
     finally { setProcessingMsg(null); }
   };
 

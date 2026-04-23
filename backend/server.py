@@ -2868,25 +2868,31 @@ async def generate_video(project_id: str, burn_subtitles: bool = Query(False), a
         {"project_id": project_id},
         {"$set": {"status": "generating_video", "updated_at": datetime.now(timezone.utc).isoformat()}}
     )
+    queue_status[project_id] = {"position": 0, "status": "generating_video", "step": "ffmpeg"}
 
-    try:
-        output_data = assemble_dubbed_video(project, burn_subtitles)
-        storage_path = f"{APP_NAME}/video/{user.user_id}/{project_id}/dubbed_{uuid.uuid4().hex}.mp4"
-        result = put_object(storage_path, output_data, "video/mp4")
+    async def _generate_video_background():
+        """Runs ffmpeg merge in background so Kubernetes ingress timeout doesn't 502 us."""
+        try:
+            loop = asyncio.get_event_loop()
+            output_data = await loop.run_in_executor(None, lambda: assemble_dubbed_video(project, burn_subtitles))
+            storage_path = f"{APP_NAME}/video/{user.user_id}/{project_id}/dubbed_{uuid.uuid4().hex}.mp4"
+            result = put_object(storage_path, output_data, "video/mp4")
+            await db.projects.update_one(
+                {"project_id": project_id},
+                {"$set": {"dubbed_video_path": result["path"], "status": "completed", "updated_at": datetime.now(timezone.utc).isoformat()}}
+            )
+            queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}
+            logger.info(f"Video generation complete: {result['path']}")
+        except Exception as e:
+            logger.error(f"Video generation error: {str(e)}")
+            await db.projects.update_one(
+                {"project_id": project_id},
+                {"$set": {"status": "error", "updated_at": datetime.now(timezone.utc).isoformat()}}
+            )
+            queue_status[project_id] = {"position": 0, "status": "error", "step": "error"}
 
-        await db.projects.update_one(
-            {"project_id": project_id},
-            {"$set": {"dubbed_video_path": result["path"], "status": "completed", "updated_at": datetime.now(timezone.utc).isoformat()}}
-        )
-        return await db.projects.find_one({"project_id": project_id}, {"_id": 0})
-
-    except Exception as e:
-        logger.error(f"Video generation error: {str(e)}")
-        await db.projects.update_one(
-            {"project_id": project_id},
-            {"$set": {"status": "error", "updated_at": datetime.now(timezone.utc).isoformat()}}
-        )
-        raise HTTPException(status_code=500, detail=str(e))
+    asyncio.create_task(_generate_video_background())
+    return {"status": "processing", "message": "Generating video in background. Check progress bar."}
 
 # File download
 @api_router.get("/files/{path:path}")
