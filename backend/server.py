@@ -2550,6 +2550,8 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     else:
         provider = "edge"
     audio_seg = None
+    used_provider = None
+    kiri_clone_error = None  # remember failure reason to surface to user
 
     # Try Kiri TTS (Khmer-native — best Khmer quality)
     if provider == "kiri" and actor:
@@ -2563,8 +2565,15 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 audio_seg = normalize_tts_loudness(audio_seg)
                 # Enforce user's canvas speed (Kiri ignores speed param natively)
                 audio_seg = apply_canvas_speed(audio_seg, seg_speed)
+                used_provider = "kiri_clone"
             except Exception as e:
-                logger.warning(f"Kiri CLONE failed (jwt may be expired): {str(e)[:200]}")
+                kiri_clone_error = str(e)[:200]
+                logger.warning(f"Kiri CLONE failed for segment {segment_idx}: {kiri_clone_error}")
+                # DO NOT silently fall back — the user EXPLICITLY chose their clone voice,
+                # so delivering Edge/Gemini instead would be misleading. Raise a clear
+                # error so the user can fix it (re-login to Kiri, refresh JWT, etc.).
+                hint = "Kiri clone failed. Your JWT may be expired — re-connect KiriTTS in the Voice picker."
+                raise HTTPException(status_code=502, detail=f"{hint} ({kiri_clone_error})")
         elif KIRI_TTS_API_KEY and actor.get("kiri_voice"):
             try:
                 audio_bytes = await synthesize_kiri_tts(text=seg["translated"], voice_name=actor["kiri_voice"])
@@ -2572,6 +2581,7 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 audio_seg = normalize_tts_loudness(audio_seg)
                 # Enforce user's canvas speed (Kiri ignores speed param natively)
                 audio_seg = apply_canvas_speed(audio_seg, seg_speed)
+                used_provider = "kiri_standard"
             except Exception as e:
                 logger.warning(f"Kiri TTS failed for segment {segment_idx}, will try Gemini/Edge: {str(e)[:150]}")
 
@@ -2604,6 +2614,7 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes), format="wav")
             # Gemini outputs 4-8 dB louder than Edge — normalize so voices don't blast the viewer
             audio_seg = normalize_tts_loudness(audio_seg)
+            used_provider = "gemini"
         except Exception as e:
             logger.warning(f"Gemini TTS failed for segment {segment_idx}, falling back to Edge: {str(e)[:100]}")
 
@@ -2618,12 +2629,14 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             mms_speed = (seg_speed + (speed / 100.0)) * 1.0  # MMS normal speed
             generate_mms_tts(seg["translated"], tts_path, speed=max(0.5, mms_speed), female=is_mms_female(voice_id))
             audio_seg = AudioSegment.from_file(tts_path)
+            used_provider = "mms"
         else:
             tts_path += ".mp3"
             edge_voice = get_edge_voice(target_lang, seg_gender, None if is_mms_voice(voice_id) else voice_id)
             communicate = edge_tts.Communicate(seg["translated"], voice=edge_voice, rate=f"+{edge_rate}%" if edge_rate >= 0 else f"{edge_rate}%")
             await communicate.save(tts_path)
             audio_seg = AudioSegment.from_file(tts_path)
+            used_provider = "edge"
         os.unlink(tts_path)
 
     if seg_duration_ms > 0 and not raw:
@@ -2657,7 +2670,10 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
         return StreamingResponse(
             buf,
             media_type="audio/mpeg",
-            headers={"Content-Disposition": "inline; filename=preview.mp3"},
+            headers={
+                "Content-Disposition": "inline; filename=preview.mp3",
+                "X-Voice-Provider": used_provider or "unknown",
+            },
         )
 
     # Save to segment's audio cache
@@ -2674,7 +2690,15 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     )
 
     buf.seek(0)
-    return StreamingResponse(buf, media_type="audio/mpeg", headers={"Content-Disposition": f"inline; filename={audio_filename}"})
+    return StreamingResponse(
+        buf,
+        media_type="audio/mpeg",
+        headers={
+            "Content-Disposition": f"inline; filename={audio_filename}",
+            "X-Voice-Provider": used_provider or "unknown",
+            "Access-Control-Expose-Headers": "X-Voice-Provider",
+        },
+    )
 
 
 @api_router.post("/projects/{project_id}/extract-background")

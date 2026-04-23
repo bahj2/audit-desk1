@@ -1094,8 +1094,37 @@ const Editor = () => {
       const url = URL.createObjectURL(r.data);
       const audio = new Audio(url);
       audio.play();
-      toast.success("Audio regenerated!");
-    } catch (e) { toast.error("Regenerate failed"); }
+      // Show which voice provider was actually used so user can spot silent fallbacks
+      const provider = r.headers?.['x-voice-provider'] || r.headers?.['X-Voice-Provider'];
+      const label = {
+        kiri_clone: "🎤 Your Kiri clone",
+        kiri_standard: "🗣️ Kiri voice",
+        gemini: "🟣 Gemini voice",
+        edge: "🔵 Edge voice",
+        mms: "🟢 Meta MMS",
+      }[provider] || "voice";
+      toast.success(`Regenerated with ${label}`);
+      // Refresh project to pick up the new audio_path on this segment
+      try {
+        const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
+        if (p.data?.segments) setSegments(p.data.segments);
+      } catch { /* non-fatal */ }
+    } catch (e) {
+      // Surface the specific reason (e.g. "Kiri clone failed — re-connect KiriTTS")
+      const status = e.response?.status || "?";
+      // When responseType is 'blob', error detail lives in a Blob that must be read
+      let detail = e.message || "Regenerate failed";
+      if (e.response?.data instanceof Blob) {
+        try {
+          const text = await e.response.data.text();
+          const parsed = JSON.parse(text);
+          detail = parsed?.detail || text.slice(0, 200);
+        } catch { /* keep default */ }
+      } else {
+        detail = e.response?.data?.detail || detail;
+      }
+      toast.error(`Regenerate failed (${status}): ${String(detail).slice(0, 160)}`, { duration: 6000 });
+    }
     finally { setRegenIdx(null); }
   };
 
@@ -1385,8 +1414,24 @@ const Editor = () => {
       const audio = new Audio(url);
       audio.onended = () => { setPreviewingIdx(null); URL.revokeObjectURL(url); };
       audio.play();
-      toast.success(`Saved ✓  Segment ${idx + 1}`, { duration: 1500 });
+      // Show which provider was used so user spots silent fallbacks
+      const provider = r.headers?.['x-voice-provider'] || r.headers?.['X-Voice-Provider'];
+      const tag = { kiri_clone: "🎤 clone", kiri_standard: "🗣️ Kiri", gemini: "🟣 Gemini", edge: "🔵 Edge", mms: "🟢 MMS" }[provider] || "voice";
+      toast.success(`Saved ✓ Segment ${idx + 1} · ${tag}`, { duration: 2000 });
     } catch (e) {
+      // Extract the specific reason from the blob error body
+      let detail = e.message || "";
+      if (e.response?.data instanceof Blob) {
+        try {
+          const text = await e.response.data.text();
+          const parsed = JSON.parse(text);
+          detail = parsed?.detail || text.slice(0, 160);
+        } catch { /* keep default */ }
+      } else {
+        detail = e.response?.data?.detail || detail;
+      }
+      // Tell the user WHY the primary failed before falling back to Edge preview
+      if (detail) toast.error(String(detail).slice(0, 180), { duration: 6000 });
       // Fallback: Edge preview (no save) if clone/Gemini fails
       try {
         const r = await axios.post(`${API}/projects/${projectId}/preview-tts`,
@@ -1397,7 +1442,7 @@ const Editor = () => {
         const audio = new Audio(url);
         audio.onended = () => { setPreviewingIdx(null); URL.revokeObjectURL(url); };
         audio.play();
-        toast.info("Preview-only fallback (not saved)", { duration: 2000 });
+        toast.info("🔵 Edge preview (not saved)", { duration: 2000 });
       } catch {
         toast.error(e.response?.data?.detail || "Preview failed");
         setPreviewingIdx(null);
