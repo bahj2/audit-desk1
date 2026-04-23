@@ -68,6 +68,10 @@ const Editor = () => {
   const [voicePickerActorId, setVoicePickerActorId] = useState(null);
   const [voicePickerScope, setVoicePickerScope] = useState("actor"); // "actor" | "segment"
   const [voicePickerSegmentIdx, setVoicePickerSegmentIdx] = useState(null);
+  // Character-name detection (🎭 Detect character names)
+  const [detectingChars, setDetectingChars] = useState(false);
+  const [charNameModal, setCharNameModal] = useState(null); // {detections:[{speaker_id, character_name, khmer_name, confidence, reason}]}
+  const [charNameEdits, setCharNameEdits] = useState({}); // speaker_id → {character_name, khmer_name}
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
@@ -532,6 +536,68 @@ const Editor = () => {
     setVoicePickerScope("segment");
     setVoicePickerSegmentIdx(segIdx);
     setVoicePickerOpen(true);
+  };
+
+  // 🎭 Detect character names — ask Gemini to identify each speaker's character name
+  // by analyzing the translated script (who's addressed by whom). No external DB needed.
+  const detectCharacterNames = async () => {
+    if (!actors.length) { toast.error("No actors yet — run transcription first"); return; }
+    if (!segments.some(s => s.translated)) { toast.error("Run translation first, then try again"); return; }
+    setDetectingChars(true);
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/detect-character-names`, {},
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 60000 }
+      );
+      const detections = r.data?.detections || [];
+      if (!detections.length) {
+        toast.error("AI couldn't identify any names. Keep current labels.");
+        return;
+      }
+      // Pre-populate edits with AI suggestions so user can tweak before applying
+      const edits = {};
+      detections.forEach(d => {
+        edits[d.speaker_id] = {
+          character_name: d.character_name || "",
+          khmer_name: d.khmer_name || "",
+        };
+      });
+      setCharNameEdits(edits);
+      setCharNameModal({ detections });
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Character detection failed");
+    } finally {
+      setDetectingChars(false);
+    }
+  };
+
+  // Commit user-confirmed character names to actor labels
+  const applyCharacterNames = async () => {
+    if (!charNameModal) return;
+    const assignments = Object.entries(charNameEdits)
+      .filter(([, v]) => (v.character_name || "").trim())
+      .map(([speaker_id, v]) => ({
+        speaker_id,
+        character_name: v.character_name.trim(),
+        khmer_name: (v.khmer_name || "").trim(),
+      }));
+    if (!assignments.length) {
+      toast.error("No names to apply — type at least one character name");
+      return;
+    }
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/apply-character-names`,
+        { assignments },
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 }
+      );
+      setActors(r.data?.actors || actors);
+      toast.success(`🎭 Applied ${r.data?.updated || 0} character name(s)`);
+      setCharNameModal(null);
+      setCharNameEdits({});
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Apply failed");
+    }
   };
 
   const handleVoiceSelect = async (voiceData) => {
@@ -1766,6 +1832,19 @@ const Editor = () => {
                 >
                   🤖 Auto-match voices
                 </button>
+                <button
+                  onClick={detectCharacterNames}
+                  disabled={detectingChars}
+                  data-testid="detect-character-names-btn"
+                  className={`px-2.5 py-1 rounded-sm text-[10px] font-bold border flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-wait ${
+                    d
+                      ? 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                      : 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'
+                  }`}
+                  title="AI reads your translated script and identifies each speaker's character name (e.g. 'Emperor', 'Tony Stark'). Works for any movie — no external database needed."
+                >
+                  {detectingChars ? "🔎 Analyzing…" : "🎭 Detect character names"}
+                </button>
                 {actors.map((actor) => {
                   const isMale = actor.gender === 'male';
                   const actorTotal = segments.filter(s => s.speaker === actor.id).reduce((sum, s) => sum + ((s.end || 0) - (s.start || 0)), 0);
@@ -2216,6 +2295,89 @@ const Editor = () => {
         isDark={d}
         token={token}
       />
+
+      {/* 🎭 Character-name detection review modal */}
+      {charNameModal && (
+        <div
+          data-testid="char-name-modal"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={(e) => { if (e.target === e.currentTarget) setCharNameModal(null); }}
+        >
+          <div className={`w-full max-w-2xl max-h-[85vh] overflow-hidden rounded-lg shadow-2xl flex flex-col ${d?'bg-zinc-900 border border-zinc-700':'bg-white border border-zinc-200'}`}>
+            <div className={`px-5 py-3 border-b flex items-center justify-between ${d?'border-zinc-700':'border-zinc-200'}`}>
+              <div>
+                <h3 className={`text-sm font-bold ${d?'text-white':'text-zinc-950'}`}>🎭 AI-detected character names</h3>
+                <p className={`text-[11px] mt-0.5 ${d?'text-zinc-400':'text-zinc-500'}`}>Review & edit each name, then click Apply. Leave blank to skip a speaker.</p>
+              </div>
+              <button
+                data-testid="char-name-modal-close"
+                onClick={() => setCharNameModal(null)}
+                className={`text-lg leading-none px-2 py-1 rounded ${d?'text-zinc-400 hover:text-white hover:bg-zinc-800':'text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100'}`}
+              >×</button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-5 py-3 space-y-3">
+              {charNameModal.detections.map((d0) => {
+                const actor = actors.find(a => a.id === d0.speaker_id);
+                const isMale = actor?.gender === "male";
+                const conf = d0.confidence || 0;
+                const confColor = conf >= 0.75 ? (d?'text-emerald-400':'text-emerald-700') : conf >= 0.5 ? (d?'text-amber-400':'text-amber-700') : (d?'text-zinc-500':'text-zinc-400');
+                return (
+                  <div key={d0.speaker_id} data-testid={`char-name-row-${d0.speaker_id}`} className={`rounded-md border p-3 ${d?'border-zinc-700 bg-zinc-800/50':'border-zinc-200 bg-zinc-50'}`}>
+                    <div className="flex items-center gap-2 mb-2">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${isMale?(d?'bg-blue-900/40 text-blue-300':'bg-blue-100 text-blue-700'):(d?'bg-pink-900/40 text-pink-300':'bg-pink-100 text-pink-700')}`}>
+                        {d0.speaker_id} · {isMale?"Male":"Female"}
+                      </span>
+                      <span className={`text-[10px] font-bold ${confColor}`}>
+                        {Math.round(conf * 100)}% confident
+                      </span>
+                      {actor?.label && <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>current: {actor.label}</span>}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 mb-2">
+                      <div>
+                        <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Character name</label>
+                        <input
+                          type="text"
+                          value={charNameEdits[d0.speaker_id]?.character_name || ""}
+                          onChange={(e) => setCharNameEdits(prev => ({ ...prev, [d0.speaker_id]: { ...prev[d0.speaker_id], character_name: e.target.value } }))}
+                          placeholder="e.g. Emperor"
+                          data-testid={`char-name-input-${d0.speaker_id}`}
+                          className={`w-full px-2 py-1 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
+                        />
+                      </div>
+                      <div>
+                        <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Khmer name (TTS-safe)</label>
+                        <input
+                          type="text"
+                          value={charNameEdits[d0.speaker_id]?.khmer_name || ""}
+                          onChange={(e) => setCharNameEdits(prev => ({ ...prev, [d0.speaker_id]: { ...prev[d0.speaker_id], khmer_name: e.target.value } }))}
+                          placeholder="e.g. ព្រះចៅអធិរាជ"
+                          data-testid={`char-khmer-input-${d0.speaker_id}`}
+                          className={`w-full px-2 py-1 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
+                        />
+                      </div>
+                    </div>
+                    {d0.reason && (
+                      <p className={`text-[10px] italic ${d?'text-zinc-500':'text-zinc-500'}`}>💡 {d0.reason}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className={`px-5 py-3 border-t flex items-center justify-end gap-2 ${d?'border-zinc-700':'border-zinc-200'}`}>
+              <button
+                data-testid="char-name-cancel-btn"
+                onClick={() => setCharNameModal(null)}
+                className={`px-3 py-1.5 text-[11px] font-bold rounded transition-colors ${d?'bg-zinc-800 text-white hover:bg-zinc-700':'bg-zinc-100 text-zinc-950 hover:bg-zinc-200'}`}
+              >Cancel</button>
+              <button
+                data-testid="char-name-apply-btn"
+                onClick={applyCharacterNames}
+                className="px-3 py-1.5 text-[11px] font-bold rounded bg-amber-500 hover:bg-amber-600 text-white transition-colors"
+              >Apply names</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {selectedSegmentIdx != null && segments[selectedSegmentIdx] && (
         <SegmentPropertiesPanel

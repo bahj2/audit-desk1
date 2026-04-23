@@ -1993,6 +1993,151 @@ class PreviewRequest(BaseModel):
     gender: str = "female"
     speed: int = 2
 
+@api_router.post("/projects/{project_id}/detect-character-names")
+async def detect_character_names(project_id: str, authorization: str = Header(None)):
+    """Analyze translated script with Gemini to identify character names per speaker.
+    Uses dialogue context — when a character is addressed by name by another speaker,
+    that tells us their character name. Works for any movie without TMDB/face lookup.
+    Returns [{speaker_id, character_name, khmer_name, confidence, reason}]."""
+    from emergentintegrations.llm.chat import LlmChat, UserMessage
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    segments = project.get("segments", [])
+    if not segments:
+        raise HTTPException(status_code=400, detail="No segments to analyze")
+    # Need translated text
+    if not any(s.get("translated") for s in segments):
+        raise HTTPException(status_code=400, detail="Run translation first, then try again")
+
+    actors = project.get("actors", [])
+    # Build compact script — one line per segment with speaker tag
+    script_lines = []
+    for i, s in enumerate(segments):
+        spk = s.get("speaker", "UNKNOWN")
+        text = s.get("translated") or s.get("original") or ""
+        if text.strip():
+            script_lines.append(f"[{spk}] {text.strip()}")
+    script = "\n".join(script_lines[:200])  # cap at 200 lines to stay under token budget
+
+    speaker_ids = list({s.get("speaker") for s in segments if s.get("speaker")})
+    target_lang = project.get("target_language", "km")
+
+    prompt = f"""You are analyzing a dubbed movie script to identify character names.
+
+Each line is tagged with its speaker ID like [SPEAKER_00]. There are {len(speaker_ids)} unique speakers: {speaker_ids}.
+
+Your task: For EACH speaker_id, determine their character name from dialogue clues.
+Look for:
+1. When another speaker addresses them by name (e.g. "Tony, watch out!" → the NEXT or REPLYING speaker is likely Tony)
+2. When they introduce themselves ("I am Emperor...")
+3. Titles + role clues (Emperor, Imperial Herald, Maid Lin, Prime Minister Du, etc.)
+
+Return STRICT JSON array, one object per speaker_id. NO extra text, NO markdown fences.
+Schema: [{{"speaker_id": "SPEAKER_00", "character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "confidence": 0.85, "reason": "called '陛下' (Your Majesty) by Imperial Herald in 5+ lines"}}]
+
+Rules:
+- confidence: 0.0-1.0. Use >=0.7 only if you're genuinely certain from dialogue.
+- If unsure, set character_name to null and confidence < 0.5.
+- khmer_name: Khmer-script transliteration or Khmer equivalent of the character_name. Use real Khmer script (e.g. "Tony" → "ថូនី"). If character_name is null, khmer_name is null too.
+- Give concise reason (one sentence) citing specific dialogue evidence.
+
+Script (numbered by speaker):
+{script}
+"""
+
+    try:
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"detect_chars_{project_id}_{uuid.uuid4().hex[:6]}",
+            system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
+        )
+        chat.with_model("openai", "gpt-5.2")
+        response = await chat.send_message(UserMessage(text=prompt))
+    except Exception as e:
+        logger.error(f"detect-character-names LLM error: {e}")
+        raise HTTPException(status_code=500, detail=f"Character detection failed: {str(e)[:200]}")
+
+    # Parse JSON — strip common LLM artifacts (```json fences, stray text)
+    raw = (response or "").strip()
+    if raw.startswith("```"):
+        raw = raw.strip("`")
+        if raw.lower().startswith("json"):
+            raw = raw[4:].strip()
+        raw = raw.strip("`").strip()
+    # find first [ and last ]
+    if "[" in raw and "]" in raw:
+        raw = raw[raw.index("["): raw.rindex("]") + 1]
+    import json as _json
+    try:
+        detections = _json.loads(raw)
+        if not isinstance(detections, list):
+            raise ValueError("response is not a list")
+    except Exception as e:
+        logger.error(f"detect-character-names JSON parse failed: {e}, raw={raw[:300]}")
+        raise HTTPException(status_code=500, detail="Could not parse AI response. Try again.")
+
+    # Filter/sanitize
+    clean = []
+    for d in detections:
+        if not isinstance(d, dict):
+            continue
+        spk = d.get("speaker_id")
+        if spk not in speaker_ids:
+            continue
+        name = d.get("character_name")
+        khmer = d.get("khmer_name")
+        try:
+            conf = float(d.get("confidence", 0))
+        except (TypeError, ValueError):
+            conf = 0.0
+        clean.append({
+            "speaker_id": spk,
+            "character_name": name if isinstance(name, str) and name.strip() else None,
+            "khmer_name": khmer if isinstance(khmer, str) and khmer.strip() else None,
+            "confidence": max(0.0, min(1.0, conf)),
+            "reason": (d.get("reason") or "")[:200],
+        })
+    return {"detections": clean, "target_language": target_lang}
+
+
+@api_router.post("/projects/{project_id}/apply-character-names")
+async def apply_character_names(project_id: str, payload: dict, authorization: str = Header(None)):
+    """Apply confirmed character names to the project's actor labels.
+    Payload: {"assignments": [{"speaker_id": "SPEAKER_00", "character_name": "Tony Stark", "khmer_name": "ថូនី"}]}."""
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    assignments = payload.get("assignments") or []
+    by_spk = {a.get("speaker_id"): a for a in assignments if isinstance(a, dict) and a.get("speaker_id")}
+    if not by_spk:
+        raise HTTPException(status_code=400, detail="No assignments provided")
+
+    actors = project.get("actors", [])
+    updated_count = 0
+    for a in actors:
+        spk = a.get("id")
+        if spk not in by_spk:
+            continue
+        name = (by_spk[spk].get("character_name") or "").strip()
+        if not name:
+            continue
+        gender_tag = "Male" if a.get("gender") == "male" else "Female"
+        a["character_name"] = name
+        a["khmer_character_name"] = (by_spk[spk].get("khmer_name") or "").strip() or None
+        a["role"] = name  # keep role in sync for legacy UI
+        a["label"] = f"{name} ({gender_tag})"
+        updated_count += 1
+
+    await db.projects.update_one(
+        {"project_id": project_id},
+        {"$set": {"actors": actors, "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"updated": updated_count, "actors": actors}
+
+
 @api_router.post("/projects/{project_id}/preview-tts")
 async def preview_tts(project_id: str, req: PreviewRequest, authorization: str = Header(None)):
     import edge_tts
