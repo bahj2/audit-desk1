@@ -323,6 +323,75 @@ const Editor = () => {
     finally { setYtLoading(null); }
   };
 
+  // Automatically match available voices (Kiri clones + Gemini) to actors by gender.
+  // Preference order per actor: 1) Kiri clone of same gender  2) Gemini voice of same gender
+  // If only 1 clone for the dominant gender, it's assigned to the FIRST actor of that gender.
+  const autoMatchVoices = async () => {
+    if (actors.length === 0) { toast.error("No actors detected yet"); return; }
+    // Pull cached Kiri session from localStorage (set by voice picker)
+    let kiriSession = null;
+    try {
+      const raw = localStorage.getItem("voxidub_kiri_session");
+      kiriSession = raw ? JSON.parse(raw) : null;
+    } catch { kiriSession = null; }
+
+    // Fetch Gemini voice list as fallback pool
+    let geminiVoices = [];
+    try {
+      const g = await axios.get(`${API}/gemini-voices`);
+      geminiVoices = g.data?.voices || [];
+    } catch { /* noop */ }
+
+    const cloneMales = (kiriSession?.clones || []).filter(c => (c.gender || "MALE") === "MALE");
+    const cloneFemales = (kiriSession?.clones || []).filter(c => (c.gender || "MALE") === "FEMALE");
+    const gemMales = geminiVoices.filter(v => v.gender === "MALE");
+    const gemFemales = geminiVoices.filter(v => v.gender === "FEMALE");
+
+    if (cloneMales.length + cloneFemales.length + gemMales.length + gemFemales.length === 0) {
+      toast.error("No voices available. Connect KiriTTS or check Gemini setup.");
+      return;
+    }
+
+    // Walk actors; for each, pick next matching voice from clone pool first, then Gemini
+    let cmIdx = 0, cfIdx = 0, gmIdx = 0, gfIdx = 0;
+    const updated = actors.map(actor => {
+      const isMale = (actor.gender || "").toLowerCase() === "male";
+      let patch = null, label = "";
+      if (isMale) {
+        if (cmIdx < cloneMales.length) {
+          const c = cloneMales[cmIdx++];
+          patch = { tts_provider: "kiri", kiri_voice: null, kiri_voice_display: c.name, kiri_clone_id: c.id, kiri_clone_jwt: kiriSession.jwt, gemini_voice: null, gcloud_voice: null };
+          label = `${actor.id} → 🎤 Kiri Clone "${c.name}"`;
+        } else if (gmIdx < gemMales.length) {
+          const g = gemMales[gmIdx++];
+          const display = g.khmer_name ? `${g.khmer_name} · ${g.name}` : g.name;
+          patch = { tts_provider: "gemini", gemini_voice: g.name, gemini_voice_display: display, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gcloud_voice: null };
+          label = `${actor.id} → 🟣 Gemini "${display}"`;
+        }
+      } else {
+        if (cfIdx < cloneFemales.length) {
+          const c = cloneFemales[cfIdx++];
+          patch = { tts_provider: "kiri", kiri_voice: null, kiri_voice_display: c.name, kiri_clone_id: c.id, kiri_clone_jwt: kiriSession.jwt, gemini_voice: null, gcloud_voice: null };
+          label = `${actor.id} → 🎤 Kiri Clone "${c.name}"`;
+        } else if (gfIdx < gemFemales.length) {
+          const g = gemFemales[gfIdx++];
+          const display = g.khmer_name ? `${g.khmer_name} · ${g.name}` : g.name;
+          patch = { tts_provider: "gemini", gemini_voice: g.name, gemini_voice_display: display, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gcloud_voice: null };
+          label = `${actor.id} → 🟣 Gemini "${display}"`;
+        }
+      }
+      if (patch) console.log("Auto-match:", label);
+      return patch ? { ...actor, ...patch } : actor;
+    });
+
+    setActors(updated);
+    const ok = await savePatch({ actors: updated });
+    const assigned = updated.filter((a, i) => a.tts_provider !== actors[i].tts_provider || a.gemini_voice !== actors[i].gemini_voice || a.kiri_clone_id !== actors[i].kiri_clone_id).length;
+    if (ok) {
+      toast.success(`🤖 Auto-matched ${assigned}/${actors.length} actors by gender`);
+    }
+  };
+
   const openVoicePicker = (actorId) => {
     setVoicePickerActorId(actorId);
     setVoicePickerScope("actor");
@@ -1518,6 +1587,18 @@ const Editor = () => {
                 <h3 className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider flex items-center gap-1.5">
                   <User className="w-3.5 h-3.5" /> Actors
                 </h3>
+                <button
+                  onClick={autoMatchVoices}
+                  data-testid="auto-match-voices-btn"
+                  className={`px-2.5 py-1 rounded-sm text-[10px] font-bold border flex items-center gap-1 transition-colors ${
+                    d
+                      ? 'bg-pink-500/10 border-pink-500/40 text-pink-300 hover:bg-pink-500/20'
+                      : 'bg-pink-50 border-pink-200 text-pink-700 hover:bg-pink-100'
+                  }`}
+                  title="Automatically pick a male voice for male actors, female voice for female actors. Uses connected Kiri clones first, then Gemini voices."
+                >
+                  🤖 Auto-match voices
+                </button>
                 {actors.map((actor) => {
                   const isMale = actor.gender === 'male';
                   const actorTotal = segments.filter(s => s.speaker === actor.id).reduce((sum, s) => sum + ((s.end || 0) - (s.start || 0)), 0);
