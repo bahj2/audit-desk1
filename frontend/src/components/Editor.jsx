@@ -544,6 +544,91 @@ const Editor = () => {
     }
   };
 
+  // 🎤 Batch regenerate ALL lines for one actor — respects the actor's
+  // current voice (Kiri clone, Gemini, Edge). Uses concurrency=3 so Kiri
+  // doesn't rate-limit us. Tracks failures + offers one retry.
+  const [batchRegenActorId, setBatchRegenActorId] = useState(null);
+  const [batchRegenProgress, setBatchRegenProgress] = useState(null);
+  const batchRegenAllForActor = async (actorId, retryIndices = null) => {
+    if (batchRegenActorId) { toast.error("Another batch regen is running"); return; }
+    const actor = actors.find(a => a.id === actorId);
+    if (!actor) { toast.error("Actor not found"); return; }
+    const pool = retryIndices
+      ? retryIndices.filter(i => segments[i]?.speaker === actorId)
+      : segments.map((s, i) => s.speaker === actorId ? i : null).filter(i => i !== null);
+    if (!pool.length) { toast.info(`No lines found for ${actor.label || actor.id}`); return; }
+    setBatchRegenActorId(actorId);
+    setBatchRegenProgress({ done: 0, total: pool.length, actorLabel: actor.label || actor.id });
+
+    const CONCURRENCY = 3;
+    const failures = [];
+    let doneCount = 0;
+    let firstFailureDetail = null;
+    let kiriJwtDead = false;
+
+    const runOne = async (idx) => {
+      if (kiriJwtDead) { failures.push(idx); return; }
+      try {
+        await axios.post(
+          `${API}/projects/${projectId}/regenerate-segment/${idx}`,
+          null,
+          { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob', timeout: 120000 }
+        );
+        doneCount++;
+        setBatchRegenProgress({ done: doneCount, total: pool.length, actorLabel: actor.label || actor.id });
+      } catch (e) {
+        failures.push(idx);
+        if (!firstFailureDetail) {
+          let detail = e.message || "unknown";
+          if (e.response?.data instanceof Blob) {
+            try { const t = await e.response.data.text(); const p = JSON.parse(t); detail = p?.detail || t.slice(0, 160); } catch { /* ignore */ }
+          } else {
+            detail = e.response?.data?.detail || detail;
+          }
+          firstFailureDetail = String(detail);
+          if (/jwt.*expired|Kiri clone failed|Could not validate credentials/i.test(firstFailureDetail)) {
+            kiriJwtDead = true;
+          }
+        }
+      }
+    };
+
+    for (let i = 0; i < pool.length; i += CONCURRENCY) {
+      const chunk = pool.slice(i, i + CONCURRENCY);
+      await Promise.all(chunk.map(runOne));
+      if (kiriJwtDead) break;
+    }
+
+    try {
+      const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (p.data?.segments) setSegments(p.data.segments);
+    } catch { /* noop */ }
+
+    setBatchRegenActorId(null);
+    setBatchRegenProgress(null);
+
+    if (kiriJwtDead) {
+      toast.error(`Kiri clone JWT expired — re-connect KiriTTS to continue. Done ${doneCount}/${pool.length}.`, { duration: 8000 });
+      return;
+    }
+    if (failures.length === 0) {
+      toast.success(`🎤 ${actor.label || actor.id}: all ${doneCount} lines regenerated ✓`);
+    } else {
+      const retryFailures = () => batchRegenAllForActor(actorId, failures);
+      toast.error(
+        (t) => (
+          <div className="flex items-center gap-2">
+            <span>⚠ {doneCount}/{pool.length} done, {failures.length} failed{firstFailureDetail ? ` (${firstFailureDetail.slice(0, 80)})` : ''}</span>
+            <button data-testid="batch-regen-retry-btn"
+              onClick={() => { toast.dismiss(t.id); retryFailures(); }}
+              className="px-2 py-0.5 bg-amber-500 text-white rounded text-[10px] font-bold hover:bg-amber-600">Retry failed</button>
+          </div>
+        ),
+        { duration: 15000 }
+      );
+    }
+  };
+
   const openVoicePicker = (actorId) => {
     setVoicePickerActorId(actorId);
     setVoicePickerScope("actor");
@@ -2081,6 +2166,27 @@ const Editor = () => {
                           </span>
                         </div>
                       </div>
+
+                      {/* 🎤 Batch regenerate: one click redoes ALL of this actor's lines with their current voice */}
+                      {segCount > 0 && (() => {
+                        const isThisOneRunning = batchRegenActorId === actor.id;
+                        const isOtherRunning = batchRegenActorId && batchRegenActorId !== actor.id;
+                        return (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); batchRegenAllForActor(actor.id); }}
+                            disabled={!!batchRegenActorId}
+                            data-testid={`actor-batch-regen-${actor.id}`}
+                            className={`w-full mb-2 px-2 py-1 text-[10px] font-bold rounded-md border transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1 ${
+                              d ? 'bg-emerald-900/30 border-emerald-700 text-emerald-200 hover:bg-emerald-900/50' : 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
+                            }`}
+                            title={`Regenerate all ${segCount} line${segCount === 1 ? '' : 's'} for this actor with the current voice`}
+                          >
+                            {isThisOneRunning && batchRegenProgress
+                              ? `🎤 ${batchRegenProgress.done}/${batchRegenProgress.total}…`
+                              : isOtherRunning ? '⏳ Wait…' : `🎤 Regen all ${segCount} lines`}
+                          </button>
+                        );
+                      })()}
 
                       <div className="space-y-1.5">
                         {!actor.custom_voice && (
