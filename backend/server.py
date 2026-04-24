@@ -4549,8 +4549,9 @@ async def startup():
     logger.info("Storage initialized (local)")
     # Preload SpeechBrain model in background to speed up first use
     asyncio.get_event_loop().run_in_executor(None, get_speaker_classifier)
-    # Start auto-cleanup background task
-    asyncio.create_task(auto_cleanup_old_projects())
+    # Auto-cleanup DISABLED per user request — projects now persist forever
+    # until the user manually deletes them. Old code kept for reference.
+    # asyncio.create_task(auto_cleanup_old_projects())
 
 
 async def auto_cleanup_old_projects():
