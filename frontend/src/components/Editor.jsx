@@ -213,60 +213,60 @@ const Editor = () => {
   const generateAudio = async () => {
     setProcessingMsg("Generating voices...");
     startProgressPoll();
-    try {
-      const r = await axios.post(`${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}&studio_polish=${studioPolish}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
-      if (r.data.status === "processing") {
-        // Long video - background processing, poll until done
-        toast.info(r.data.message || "Processing in background...");
-        const pollUntilDone = async () => {
-          for (let i = 0; i < 600; i++) {
-            await new Promise(res => setTimeout(res, 3000));
-            try {
-              const status = await axios.get(`${API}/projects/${projectId}/queue-status`, { headers: { Authorization: `Bearer ${token}` } });
-              setProgressInfo(status.data);
-              if (status.data?.queue_status === "done" || status.data?.queue_status === "error") {
-                // Fetch final project state
-                const proj = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
-                setProject(proj.data);
-                if (proj.data.segments) setSegments(proj.data.segments);
-                if (proj.data.actors) setActors(proj.data.actors);
-                if (proj.data.dubbed_audio_path) loadFile(proj.data.dubbed_audio_path, 'audio');
-                if (proj.data.status === "audio_ready" || proj.data.status === "completed") {
-                  toast.success("Audio generated!");
-                  sendNotification("VoxiDub", "Audio generation complete!");
-                } else {
-                  toast.error("Audio generation failed");
-                }
-                break;
-              }
-              // Also check project status directly
-              if (i % 5 === 4) {
-                const proj = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
-                if (proj.data.status === "audio_ready" || proj.data.status === "completed") {
-                  setProject(proj.data);
-                  if (proj.data.segments) setSegments(proj.data.segments);
-                  if (proj.data.actors) setActors(proj.data.actors);
-                  if (proj.data.dubbed_audio_path) loadFile(proj.data.dubbed_audio_path, 'audio');
-                  toast.success("Audio generated!");
-                  sendNotification("VoxiDub", "Audio generation complete!");
-                  break;
-                }
-              }
-            } catch (err) { console.warn("Poll error:", err.message); }
+    // Poll helper — reused by both sync-ack path and timeout fallback
+    const pollUntilAudioReady = async () => {
+      for (let i = 0; i < 600; i++) { // up to 30 min (600 * 3s)
+        await new Promise(res => setTimeout(res, 3000));
+        try {
+          const proj = await axios.get(`${API}/projects/${projectId}`, {
+            headers: { Authorization: `Bearer ${token}` }, timeout: 15000
+          });
+          if (proj.data?.status === "error") { toast.error("Audio generation failed on server"); return false; }
+          if (proj.data?.status === "audio_ready" || proj.data?.status === "completed" || proj.data?.dubbed_audio_path) {
+            setProject(proj.data);
+            if (proj.data.segments) setSegments(proj.data.segments);
+            if (proj.data.actors) setActors(proj.data.actors);
+            if (proj.data.dubbed_audio_path) loadFile(proj.data.dubbed_audio_path, 'audio');
+            toast.success("Audio generated!");
+            sendNotification("VoxiDub", "Audio generation complete!");
+            return true;
           }
-          setProcessingMsg(null); stopProgressPoll();
-        };
-        pollUntilDone();
+          // Also update live queue/progress banner
+          try {
+            const status = await axios.get(`${API}/projects/${projectId}/queue-status`, { headers: { Authorization: `Bearer ${token}` }, timeout: 8000 });
+            setProgressInfo(status.data);
+          } catch { /* non-fatal */ }
+        } catch (err) { console.warn("Poll error:", err.message); }
+      }
+      toast.error("Audio generation timed out. Please refresh to see the result.");
+      return false;
+    };
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}&studio_polish=${studioPolish}`,
+        {},
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 }
+      );
+      if (r.data.status === "processing") {
+        // Async background mode — poll for completion
+        toast.info(r.data.message || "Processing in background...");
+        await pollUntilAudioReady();
         return;
       }
+      // Sync success path
       setProject(r.data);
       if (r.data.dubbed_audio_path) loadFile(r.data.dubbed_audio_path, 'audio');
       toast.success("Audio generated!");
       sendNotification("VoxiDub", "Khmer audio generation complete!");
     } catch (e) {
       const msg = e.response?.data?.detail || e.message || "";
-      if (msg.includes("timeout") || e.code === "ECONNABORTED") {
-        toast.info("Still processing... Check back in a minute.");
+      // Network/ingress timeout? Backend likely still working — poll for the result
+      // instead of misleading the user with "Audio generation failed".
+      const isTimeout = e.code === "ECONNABORTED" || e.code === "ERR_NETWORK"
+        || /timeout|network error|ECONNRESET/i.test(String(msg));
+      if (isTimeout) {
+        toast.info("Still processing — polling for result…", { duration: 3000 });
+        await pollUntilAudioReady();
       } else {
         toast.error("Audio generation failed: " + msg);
       }
