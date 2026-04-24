@@ -1325,6 +1325,11 @@ async def update_project(project_id: str, update: ProjectUpdate, authorization: 
         raise HTTPException(status_code=404, detail="Project not found")
     update_data = {k: v for k, v in update.model_dump().items() if v is not None}
     update_data["updated_at"] = datetime.now(timezone.utc).isoformat()
+    # If the caller is modifying segments or actors, mark the mix as dirty so the
+    # frontend knows "Generate Video" alone won't pick up the change — user must
+    # re-run "Generate Audio" to merge updated segments into dubbed_audio_path.
+    if "segments" in update_data or "actors" in update_data:
+        update_data["audio_mix_dirty"] = True
     await db.projects.update_one({"project_id": project_id}, {"$set": update_data})
     return await db.projects.find_one({"project_id": project_id}, {"_id": 0})
 
@@ -2686,7 +2691,7 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     segments[segment_idx]["audio_path"] = audio_filename
     await db.projects.update_one(
         {"project_id": project_id},
-        {"$set": {f"segments.{segment_idx}.audio_path": audio_filename, "updated_at": datetime.now(timezone.utc).isoformat()}}
+        {"$set": {f"segments.{segment_idx}.audio_path": audio_filename, "audio_mix_dirty": True, "updated_at": datetime.now(timezone.utc).isoformat()}}
     )
 
     buf.seek(0)
@@ -3220,7 +3225,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
         
         await db.projects.update_one(
             {"project_id": project_id},
-            {"$set": {"dubbed_audio_path": result["path"], "status": "audio_ready", "updated_at": datetime.now(timezone.utc).isoformat()}}
+            {"$set": {"dubbed_audio_path": result["path"], "status": "audio_ready", "audio_mix_dirty": False, "updated_at": datetime.now(timezone.utc).isoformat()}}
         )
         return await db.projects.find_one({"project_id": project_id}, {"_id": 0})
 

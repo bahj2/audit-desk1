@@ -260,12 +260,14 @@ const Editor = () => {
       sendNotification("VoxiDub", "Khmer audio generation complete!");
     } catch (e) {
       const msg = e.response?.data?.detail || e.message || "";
-      // Network/ingress timeout? Backend likely still working — poll for the result
-      // instead of misleading the user with "Audio generation failed".
-      const isTimeout = e.code === "ECONNABORTED" || e.code === "ERR_NETWORK"
-        || /timeout|network error|ECONNRESET/i.test(String(msg));
-      if (isTimeout) {
-        toast.info("Still processing — polling for result…", { duration: 3000 });
+      const status = e.response?.status;
+      // Network/ingress timeout OR 502/503/504? Backend likely still working — poll
+      // for the result instead of misleading the user with "Audio generation failed".
+      const isTransient = e.code === "ECONNABORTED" || e.code === "ERR_NETWORK"
+        || /timeout|network error|ECONNRESET/i.test(String(msg))
+        || status === 502 || status === 503 || status === 504;
+      if (isTransient) {
+        toast.info(`Still processing (ingress ${status || "timeout"}) — polling for result…`, { duration: 3000 });
         await pollUntilAudioReady();
       } else {
         toast.error("Audio generation failed: " + msg);
@@ -362,9 +364,27 @@ const Editor = () => {
   };
 
   const generateVideo = async () => {
+    // If any segment has been edited/regenerated since the last audio mix,
+    // automatically re-mix audio first so the edits make it into the video.
+    // Without this, a fresh single-segment regen wouldn't show up in the video.
+    try {
+      const proj = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 });
+      if (proj.data?.audio_mix_dirty) {
+        toast.info("Segments changed — re-mixing audio first…", { duration: 3000 });
+        await generateAudio();
+        // Bail out if audio generation failed
+        const proj2 = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 });
+        if (proj2.data?.status === "error" || proj2.data?.audio_mix_dirty) {
+          toast.error("Audio re-mix failed — cannot continue to video");
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn("Stale-mix check failed:", err.message);
+    }
+
     setProcessingMsg(burnSubs ? "Generating video with Khmer subtitles..." : "Generating dubbed video...");
-    // Background video polling helper — kicks in both on successful ack AND on client timeout
-    // (because the backend may have already started the bg task even if the POST ack was slow).
+    // Background video polling helper — kicks in both on successful ack AND on client timeout/502.
     const pollForVideo = async () => {
       for (let i = 0; i < 120; i++) { // up to 10 min (120 * 5s)
         await new Promise(res => setTimeout(res, 5000));
@@ -400,16 +420,18 @@ const Editor = () => {
         sendNotification("VoxiDub", "Your dubbed video is ready!");
       }
     } catch (e) {
-      // Network/ingress timeout? The backend may have still started the bg task —
-      // fall back to polling so the user isn't abandoned mid-generation.
+      // Network/ingress timeout OR 502/503/504? The backend may have still started
+      // the bg task — fall back to polling so the user isn't abandoned mid-generation.
       const msg = e.response?.data?.detail || e.message || "";
-      const isTimeout = e.code === "ECONNABORTED" || String(msg).toLowerCase().includes("timeout");
-      if (isTimeout) {
-        toast.info("Still starting video generation… polling for result");
+      const status = e.response?.status;
+      const isTransient = e.code === "ECONNABORTED"
+        || /timeout|network error|ECONNRESET/i.test(String(msg))
+        || status === 502 || status === 503 || status === 504;
+      if (isTransient) {
+        toast.info(`Still starting video generation (ingress ${status || "timeout"})… polling for result`);
         await pollForVideo();
       } else {
-        const status = e.response?.status || "?";
-        toast.error(`Video generation failed (${status}): ${String(msg).slice(0, 120)}`);
+        toast.error(`Video generation failed (${status || "?"}): ${String(msg).slice(0, 120)}`);
       }
     }
     finally { setProcessingMsg(null); }
