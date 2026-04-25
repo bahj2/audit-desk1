@@ -1735,14 +1735,14 @@ const Editor = () => {
                     const isMale = actor.gender === 'male';
                     return (
                       <div
-                        className={`pointer-events-none absolute top-2 left-2 px-2 py-1 rounded-sm text-[11px] font-bold shadow-lg backdrop-blur-sm flex items-center gap-1.5 ${
+                        className={`pointer-events-none absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-sm text-[9px] font-bold shadow-md backdrop-blur-sm flex items-center gap-1 ${
                           isMale ? 'bg-blue-600/85 text-white' : 'bg-pink-600/85 text-white'
                         }`}
                         data-testid="active-speaker-badge"
                       >
-                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span>
-                        <span>🎙 {charName}</span>
-                        {khmer && previewOriginal && <span className="opacity-80 font-normal">· {khmer}</span>}
+                        <span className="w-1 h-1 rounded-full bg-white animate-pulse"></span>
+                        <span className="truncate max-w-[120px]">🎙 {charName}</span>
+                        {khmer && previewOriginal && <span className="opacity-80 font-normal truncate max-w-[80px]">· {khmer}</span>}
                       </div>
                     );
                   })()}
@@ -1757,11 +1757,14 @@ const Editor = () => {
                     const charName = actor?.character_name;
                     return (
                       <div
-                        className="pointer-events-none absolute left-0 right-0 bottom-8 flex justify-center px-3"
+                        className="pointer-events-none absolute left-0 right-0 bottom-6 flex justify-center px-2"
                         data-testid="subtitle-overlay"
                       >
-                        <div className="bg-black/70 text-white text-sm md:text-base font-medium px-3 py-1 rounded-sm shadow-lg max-w-[90%] text-center leading-snug backdrop-blur-sm">
-                          {charName && <span className={`mr-1.5 font-bold ${actor?.gender === 'male' ? 'text-blue-300' : 'text-pink-300'}`}>{charName}:</span>}
+                        <div
+                          className="bg-black/70 text-white text-[11px] sm:text-xs font-medium px-2 py-0.5 rounded-sm shadow-md max-w-[92%] text-center leading-tight backdrop-blur-sm overflow-hidden"
+                          style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}
+                        >
+                          {charName && <span className={`mr-1 font-bold ${actor?.gender === 'male' ? 'text-blue-300' : 'text-pink-300'}`}>{charName}:</span>}
                           {text}
                         </div>
                       </div>
