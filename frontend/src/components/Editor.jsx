@@ -261,6 +261,12 @@ const Editor = () => {
     } catch (e) {
       const msg = e.response?.data?.detail || e.message || "";
       const status = e.response?.status;
+      // Project deleted (404)? Auto-redirect to dashboard.
+      if (status === 404) {
+        toast.error("This project was deleted. Redirecting to Dashboard…", { duration: 4000 });
+        setTimeout(() => { window.location.href = "/dashboard"; }, 2500);
+        return;
+      }
       // Network/ingress timeout OR 502/503/504? Backend likely still working — poll
       // for the result instead of misleading the user with "Audio generation failed".
       const isTransient = e.code === "ECONNABORTED" || e.code === "ERR_NETWORK"
@@ -424,6 +430,12 @@ const Editor = () => {
       // the bg task — fall back to polling so the user isn't abandoned mid-generation.
       const msg = e.response?.data?.detail || e.message || "";
       const status = e.response?.status;
+      // Project deleted (404)? Auto-redirect to dashboard instead of confusing the user.
+      if (status === 404) {
+        toast.error("This project was deleted. Redirecting to Dashboard…", { duration: 4000 });
+        setTimeout(() => { window.location.href = "/dashboard"; }, 2500);
+        return;
+      }
       const isTransient = e.code === "ECONNABORTED"
         || /timeout|network error|ECONNRESET/i.test(String(msg))
         || status === 502 || status === 503 || status === 504;
