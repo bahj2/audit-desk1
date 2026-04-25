@@ -2799,6 +2799,12 @@ async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_vol
     if not segments:
         raise HTTPException(status_code=400, detail="No segments")
 
+    # Idempotency: if a generation task is already running for this project,
+    # don't start another one. This prevents parallel Demucs runs / duplicate
+    # output files when a user accidentally clicks the button twice.
+    if project.get("status") == "generating_audio":
+        return {"status": "processing", "message": "Audio generation already running. Please wait for it to finish."}
+
     # ALWAYS run in background for Generate Audio — Demucs/TTS take > 1 minute
     # which exceeds the Kubernetes ingress timeout (2 min). Background mode
     # returns 200 immediately and lets the worker finish. Frontend polls
@@ -3375,6 +3381,10 @@ async def generate_video(project_id: str, burn_subtitles: bool = Query(False), a
         raise HTTPException(status_code=400, detail="Original file is not a video")
     if not project.get("dubbed_audio_path"):
         raise HTTPException(status_code=400, detail="No dubbed audio. Generate audio first.")
+
+    # Idempotency: don't kick off a duplicate task if one is already running
+    if project.get("status") in ("generating_audio", "generating_video"):
+        return {"status": "processing", "message": "Video generation already running. Please wait."}
 
     await db.projects.update_one(
         {"project_id": project_id},
