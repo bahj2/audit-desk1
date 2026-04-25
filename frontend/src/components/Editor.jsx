@@ -377,13 +377,32 @@ const Editor = () => {
     // Without this, a fresh single-segment regen wouldn't show up in the video.
     try {
       const proj = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 });
-      if (proj.data?.audio_mix_dirty) {
+      // If audio gen is already in flight from another tab/click, just join its progress
+      if (proj.data?.status === "generating_audio") {
+        toast.info("Audio re-mix already running — waiting for it to finish…", { duration: 4000 });
+        // Wait for dirty=false (true completion signal) up to 15 min
+        let ready = false;
+        for (let i = 0; i < 300; i++) {
+          await new Promise(r => setTimeout(r, 3000));
+          try {
+            const cur = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 });
+            if (cur.data?.status === "error") { toast.error("Audio re-mix failed on server"); return; }
+            if (cur.data?.audio_mix_dirty === false && cur.data?.dubbed_audio_path) { ready = true; break; }
+          } catch { /* keep polling */ }
+        }
+        if (!ready) { toast.error("Audio re-mix is taking too long. Try again in a moment."); return; }
+      } else if (proj.data?.audio_mix_dirty) {
         toast.info("Segments changed — re-mixing audio first…", { duration: 3000 });
         await generateAudio();
-        // Bail out if audio generation failed
+        // Re-confirm that the mix actually completed cleanly before continuing
         const proj2 = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 });
-        if (proj2.data?.status === "error" || proj2.data?.audio_mix_dirty) {
-          toast.error("Audio re-mix failed — cannot continue to video");
+        if (proj2.data?.status === "error") {
+          toast.error("Audio re-mix failed on server — cannot continue to video");
+          return;
+        }
+        // dirty still true means generateAudio's poll loop exited early without success
+        if (proj2.data?.audio_mix_dirty) {
+          toast.error("Audio re-mix did not complete. Click Generate Video again to retry.");
           return;
         }
       }
