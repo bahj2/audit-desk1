@@ -1,7 +1,7 @@
 import { useRef, useEffect, useState, createContext, useContext, useCallback } from "react";
 import axios from "axios";
 import { Spinner } from "@phosphor-icons/react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Navigate } from "react-router-dom";
 import { toast } from "sonner";
 import { API } from "./constants";
 import { Moon, Sun } from "@phosphor-icons/react";
@@ -97,6 +97,8 @@ export const AuthCallback = () => {
 export const ProtectedRoute = ({ children }) => {
   const { user, loading, isDark } = useAuth();
   if (loading) return <div className={`min-h-screen flex items-center justify-center ${isDark?'bg-zinc-950':'bg-zinc-50'}`}><Spinner className="w-12 h-12 text-zinc-700 animate-spin" /></div>;
-  if (!user) return null;
+  // Not authenticated → bounce to landing page (don't show blank screen).
+  // We use replace so the user can't hit Back into the protected route.
+  if (!user) return <Navigate to="/" replace />;
   return children;
 };
