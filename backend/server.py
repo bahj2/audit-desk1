@@ -3221,6 +3221,17 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
         logger.info(f"Audio output: {len(audio_bytes) / 1024 / 1024:.1f}MB ({audio_ext})")
 
         path = f"{APP_NAME}/audio/{user.user_id}/{project_id}/dubbed_{uuid.uuid4().hex}.{audio_ext}"
+        # Delete any previous dubbed audio files for this project to keep disk clean
+        # (each regen generates a new 30+ MB file → fills disk fast otherwise).
+        old_audio = project.get("dubbed_audio_path")
+        if old_audio:
+            try:
+                from pathlib import Path
+                p = Path(str(LOCAL_STORAGE_DIR)) / old_audio if not str(old_audio).startswith("/") else Path(old_audio)
+                if p.exists() and p.is_file():
+                    p.unlink()
+            except Exception as _e:
+                logger.warning(f"Could not delete old audio {old_audio}: {_e}")
         result = put_object(path, audio_bytes, content_type)
         
         await db.projects.update_one(
@@ -3377,6 +3388,17 @@ async def generate_video(project_id: str, burn_subtitles: bool = Query(False), a
             loop = asyncio.get_event_loop()
             output_data = await loop.run_in_executor(None, lambda: assemble_dubbed_video(project, burn_subtitles))
             storage_path = f"{APP_NAME}/video/{user.user_id}/{project_id}/dubbed_{uuid.uuid4().hex}.mp4"
+            # Delete any previous dubbed video for this project to keep disk clean
+            # (each regen produces a 10-50MB file; we only need the latest).
+            old_video = project.get("dubbed_video_path")
+            if old_video:
+                try:
+                    from pathlib import Path
+                    p = Path(str(LOCAL_STORAGE_DIR)) / old_video if not str(old_video).startswith("/") else Path(old_video)
+                    if p.exists() and p.is_file():
+                        p.unlink()
+                except Exception as _e:
+                    logger.warning(f"Could not delete old video {old_video}: {_e}")
             result = put_object(storage_path, output_data, "video/mp4")
             await db.projects.update_one(
                 {"project_id": project_id},
