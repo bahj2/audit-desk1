@@ -394,14 +394,17 @@ const Editor = () => {
     setProcessingMsg(burnSubs ? "Generating video with Khmer subtitles..." : "Generating dubbed video...");
     // Background video polling helper — kicks in both on successful ack AND on client timeout/502.
     const pollForVideo = async () => {
-      for (let i = 0; i < 120; i++) { // up to 10 min (120 * 5s)
-        await new Promise(res => setTimeout(res, 5000));
+      // Faster initial polls (1.5s) to catch quick completions, slower later
+      const intervals = [1500, 1500, 2000, 2000, 3000, 3000, 5000];
+      for (let i = 0; i < 200; i++) { // up to ~10 min
+        await new Promise(res => setTimeout(res, intervals[Math.min(i, intervals.length - 1)]));
         try {
           const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 });
           if (p.data?.status === "error") throw new Error("Video generation failed on server");
           if (p.data?.dubbed_video_path) {
             setProject(p.data);
             loadFile(p.data.dubbed_video_path, 'video');
+            setProcessingMsg(null);  // Dismiss modal IMMEDIATELY
             toast.success("Video ready!");
             sendNotification("VoxiDub", "Your dubbed video is ready!");
             return true;
