@@ -72,6 +72,8 @@ const Editor = () => {
   const [detectingChars, setDetectingChars] = useState(false);
   const [charNameModal, setCharNameModal] = useState(null); // {detections:[{speaker_id, character_name, khmer_name, confidence, reason}]}
   const [charNameEdits, setCharNameEdits] = useState({}); // speaker_id → {character_name, khmer_name}
+  // Preview mode: show original Chinese text (vs Khmer translated) + character name prefix
+  const [previewOriginal, setPreviewOriginal] = useState(false);
   // Speaker splitting (🔀 Find more characters — splits merged speakers into multiple actors)
   const [splittingSpeakers, setSplittingSpeakers] = useState(false);
   const [splitModal, setSplitModal] = useState(null); // {proposals:[{original_speaker_id, original_label, characters:[...]}]}
@@ -1702,23 +1704,69 @@ const Editor = () => {
 
             {originalVideoUrl && (
               <div>
-                <label className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider mb-1.5 block">Original Video</label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider">Original Video</label>
+                  <button
+                    onClick={() => setPreviewOriginal(p => !p)}
+                    data-testid="preview-original-toggle"
+                    title="Toggle subtitles between original (Chinese/source) and translated (Khmer) text"
+                    className={`text-[9px] font-bold px-2 py-0.5 rounded border transition-colors ${
+                      previewOriginal
+                        ? (d ? 'bg-amber-500/20 border-amber-500/50 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-700')
+                        : (d ? 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-white' : 'bg-zinc-100 border-zinc-300 text-zinc-600 hover:text-zinc-950')
+                    }`}
+                  >
+                    {previewOriginal ? '📜 Original text' : '🇰🇭 Khmer text'}
+                  </button>
+                </div>
                 <div className="relative">
                   <video ref={originalVideoRef} src={originalVideoUrl} controls
                     className="w-full rounded-sm bg-black" style={{ maxHeight: '200px' }}
                     data-testid="original-video-preview"
                     onTimeUpdate={(e) => setCurrentTime(e.target.currentTime)}
                     onLoadedMetadata={(e) => setVideoDuration(e.target.duration || 0)} />
-                  {activeSegmentIdx >= 0 && segments[activeSegmentIdx] && (segments[activeSegmentIdx].translated || segments[activeSegmentIdx].original) && (
-                    <div
-                      className="pointer-events-none absolute left-0 right-0 bottom-8 flex justify-center px-3"
-                      data-testid="subtitle-overlay"
-                    >
-                      <div className="bg-black/70 text-white text-sm md:text-base font-medium px-3 py-1 rounded-sm shadow-lg max-w-[90%] text-center leading-snug backdrop-blur-sm">
-                        {segments[activeSegmentIdx].translated || segments[activeSegmentIdx].original}
+                  {/* Active speaker name badge — top-left corner of player */}
+                  {activeSegmentIdx >= 0 && segments[activeSegmentIdx] && (() => {
+                    const seg = segments[activeSegmentIdx];
+                    const actor = actors.find(a => a.id === seg.speaker);
+                    if (!actor) return null;
+                    const charName = actor.character_name || actor.label || actor.id;
+                    const khmer = actor.khmer_character_name;
+                    const isMale = actor.gender === 'male';
+                    return (
+                      <div
+                        className={`pointer-events-none absolute top-2 left-2 px-2 py-1 rounded-sm text-[11px] font-bold shadow-lg backdrop-blur-sm flex items-center gap-1.5 ${
+                          isMale ? 'bg-blue-600/85 text-white' : 'bg-pink-600/85 text-white'
+                        }`}
+                        data-testid="active-speaker-badge"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span>
+                        <span>🎙 {charName}</span>
+                        {khmer && previewOriginal && <span className="opacity-80 font-normal">· {khmer}</span>}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
+                  {/* Subtitle overlay with character name prefix */}
+                  {activeSegmentIdx >= 0 && segments[activeSegmentIdx] && (() => {
+                    const seg = segments[activeSegmentIdx];
+                    const text = previewOriginal
+                      ? (seg.original || seg.translated || '')
+                      : (seg.translated || seg.original || '');
+                    if (!text) return null;
+                    const actor = actors.find(a => a.id === seg.speaker);
+                    const charName = actor?.character_name;
+                    return (
+                      <div
+                        className="pointer-events-none absolute left-0 right-0 bottom-8 flex justify-center px-3"
+                        data-testid="subtitle-overlay"
+                      >
+                        <div className="bg-black/70 text-white text-sm md:text-base font-medium px-3 py-1 rounded-sm shadow-lg max-w-[90%] text-center leading-snug backdrop-blur-sm">
+                          {charName && <span className={`mr-1.5 font-bold ${actor?.gender === 'male' ? 'text-blue-300' : 'text-pink-300'}`}>{charName}:</span>}
+                          {text}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 {segments.length > 0 && videoDuration > 0 && (
                   <TimelineBar
@@ -2151,12 +2199,18 @@ const Editor = () => {
                   const actorSegs = segments.filter(s => s.speaker === actor.id);
                   const totalLen = actorSegs.reduce((sum, s) => sum + ((s.end || 0) - (s.start || 0)), 0);
                   const segCount = actorSegs.length;
+                  // Glow when this actor's segment is currently playing
+                  const isActive = activeSegmentIdx >= 0 && segments[activeSegmentIdx]?.speaker === actor.id;
                   return (
                     <div key={actor.id} data-testid={`actor-card-${actor.id}`}
                       className={`min-w-[185px] rounded-sm p-2.5 transition-all flex-shrink-0 border-l-4 border ${
-                        isMale
-                          ? (d ? 'bg-zinc-800 border-zinc-700 border-l-blue-500' : 'bg-white border-zinc-200 border-l-blue-500')
-                          : (d ? 'bg-zinc-800 border-zinc-700 border-l-pink-500' : 'bg-white border-zinc-200 border-l-pink-500')
+                        isActive
+                          ? (isMale
+                              ? (d ? 'bg-blue-900/40 border-blue-400 border-l-blue-300 ring-2 ring-blue-400/50 shadow-lg shadow-blue-500/30' : 'bg-blue-50 border-blue-400 border-l-blue-500 ring-2 ring-blue-400/50 shadow-lg shadow-blue-500/30')
+                              : (d ? 'bg-pink-900/40 border-pink-400 border-l-pink-300 ring-2 ring-pink-400/50 shadow-lg shadow-pink-500/30' : 'bg-pink-50 border-pink-400 border-l-pink-500 ring-2 ring-pink-400/50 shadow-lg shadow-pink-500/30'))
+                          : isMale
+                            ? (d ? 'bg-zinc-800 border-zinc-700 border-l-blue-500' : 'bg-white border-zinc-200 border-l-blue-500')
+                            : (d ? 'bg-zinc-800 border-zinc-700 border-l-pink-500' : 'bg-white border-zinc-200 border-l-pink-500')
                       }`}>
                       <div className={`flex items-center gap-1.5 mb-2 pb-2 border-b ${d ? 'border-zinc-700' : 'border-zinc-200'}`}>
                         <div className={`w-7 h-7 rounded-sm flex items-center justify-center ${isMale ? 'bg-blue-100 dark:bg-blue-900/40' : 'bg-pink-100 dark:bg-pink-900/40'}`}>
