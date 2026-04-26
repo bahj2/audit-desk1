@@ -80,6 +80,64 @@ const Editor = () => {
   const [splitSelections, setSplitSelections] = useState({}); // original_speaker_id → bool (apply or skip)
   // 🧹 Clean hallucinated junk segments (Whisper repeats like "孔子孔子孔子")
   const [cleaningHallucinations, setCleaningHallucinations] = useState(false);
+  // ➕ Add character modal
+  const [addCharOpen, setAddCharOpen] = useState(false);
+  const [newCharForm, setNewCharForm] = useState({ character_name: "", khmer_name: "", gender: "female", age: "" });
+  const [addingChar, setAddingChar] = useState(false);
+  const submitNewCharacter = async () => {
+    if (!newCharForm.character_name.trim()) {
+      toast.error("Please enter a character name");
+      return;
+    }
+    setAddingChar(true);
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/add-actor`,
+        {
+          character_name: newCharForm.character_name.trim(),
+          khmer_name: newCharForm.khmer_name.trim() || undefined,
+          gender: newCharForm.gender,
+          age: newCharForm.age || undefined,
+          tts_provider: "edge",
+        },
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 }
+      );
+      const newActor = r.data?.actor;
+      if (newActor) {
+        setActors(prev => [...prev, newActor]);
+        toast.success(`✨ Added ${newActor.label}. Tip: select segments → use Voice picker to assign them to this character.`, { duration: 6000 });
+      }
+      setNewCharForm({ character_name: "", khmer_name: "", gender: "female", age: "" });
+      setAddCharOpen(false);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Failed to add character");
+    } finally {
+      setAddingChar(false);
+    }
+  };
+  // 🗑️ Delete an actor (manually-added or otherwise)
+  const deleteActor = async (actorId) => {
+    const actor = actors.find(a => a.id === actorId);
+    if (!actor) return;
+    const segCount = segments.filter(s => s.speaker === actorId).length;
+    const msg = segCount > 0
+      ? `Delete "${actor.label}"? Its ${segCount} line(s) will be reassigned to another speaker.`
+      : `Delete "${actor.label}"?`;
+    if (!window.confirm(msg)) return;
+    try {
+      const r = await axios.delete(`${API}/projects/${projectId}/actors/${actorId}`, {
+        headers: { Authorization: `Bearer ${token}` }, timeout: 10000,
+      });
+      // Reload actors + segments
+      const proj = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (proj.data?.actors) setActors(proj.data.actors);
+      if (proj.data?.segments) setSegments(proj.data.segments);
+      const reassigned = r.data?.reassigned_count || 0;
+      toast.success(`🗑️ Deleted ${actor.label}${reassigned > 0 ? ` (${reassigned} line${reassigned===1?'':'s'} moved)` : ''}`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Failed to delete");
+    }
+  };
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
@@ -2248,6 +2306,18 @@ const Editor = () => {
                 >
                   {cleaningHallucinations ? "🧹 Cleaning…" : "🧹 Remove junk segments"}
                 </button>
+                <button
+                  onClick={() => setAddCharOpen(true)}
+                  data-testid="add-character-btn"
+                  className={`px-2.5 py-1 rounded-sm text-[10px] font-bold border flex items-center gap-1 transition-colors ${
+                    d
+                      ? 'bg-cyan-500/10 border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/20'
+                      : 'bg-cyan-50 border-cyan-200 text-cyan-700 hover:bg-cyan-100'
+                  }`}
+                  title="Manually add a new character. Useful when AI didn't detect a speaker or you want to plan ahead."
+                >
+                  ➕ Add character
+                </button>
                 {actors.map((actor) => {
                   const isMale = actor.gender === 'male';
                   const actorTotal = segments.filter(s => s.speaker === actor.id).reduce((sum, s) => sum + ((s.end || 0) - (s.start || 0)), 0);
@@ -2319,6 +2389,14 @@ const Editor = () => {
                             )}
                           </div>
                         </div>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); deleteActor(actor.id); }}
+                          data-testid={`actor-delete-${actor.id}`}
+                          title={`Delete ${actor.label}`}
+                          className={`flex-shrink-0 w-6 h-6 rounded-sm flex items-center justify-center text-[14px] transition-colors ${
+                            d ? 'text-zinc-500 hover:bg-red-900/30 hover:text-red-400' : 'text-zinc-400 hover:bg-red-50 hover:text-red-600'
+                          }`}
+                        >×</button>
                       </div>
 
                       <div className={`rounded-sm px-2 py-1.5 mb-2 border cursor-pointer transition-all ${
@@ -2824,6 +2902,7 @@ const Editor = () => {
       )}
 
       {/* 🔀 Speaker-split review modal */}
+      {/* 🔀 Speaker-split review modal */}
       {splitModal && (
         <div
           data-testid="split-speakers-modal"
@@ -2896,6 +2975,89 @@ const Editor = () => {
                 onClick={applySpeakerSplit}
                 className="px-3 py-1.5 text-[11px] font-bold rounded bg-violet-500 hover:bg-violet-600 text-white transition-colors"
               >Apply splits</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ➕ Add new character modal */}
+      {addCharOpen && (
+        <div
+          data-testid="add-character-modal"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={(e) => { if (e.target === e.currentTarget) setAddCharOpen(false); }}
+        >
+          <div className={`w-full max-w-md rounded-lg shadow-2xl ${d?'bg-zinc-900 border border-zinc-700':'bg-white border border-zinc-200'}`}>
+            <div className={`px-5 py-3 border-b ${d?'border-zinc-700':'border-zinc-200'}`}>
+              <h3 className={`text-sm font-bold ${d?'text-white':'text-zinc-950'}`}>➕ Add new character</h3>
+              <p className={`text-[11px] mt-0.5 ${d?'text-zinc-400':'text-zinc-500'}`}>Manually create a character. After adding, use Voice picker on segments to assign lines to it.</p>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              <div>
+                <label className={`block text-[10px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Character name *</label>
+                <input
+                  type="text"
+                  value={newCharForm.character_name}
+                  onChange={(e) => setNewCharForm(f => ({ ...f, character_name: e.target.value }))}
+                  placeholder="e.g. Emperor, Tony Stark, Maid Lin"
+                  data-testid="new-char-name-input"
+                  autoFocus
+                  className={`w-full px-2.5 py-1.5 text-sm rounded border ${d?'bg-zinc-800 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-2 focus:ring-cyan-400`}
+                />
+              </div>
+              <div>
+                <label className={`block text-[10px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Khmer name (TTS-safe, optional)</label>
+                <input
+                  type="text"
+                  value={newCharForm.khmer_name}
+                  onChange={(e) => setNewCharForm(f => ({ ...f, khmer_name: e.target.value }))}
+                  placeholder="e.g. ព្រះចៅអធិរាជ"
+                  data-testid="new-char-khmer-input"
+                  className={`w-full px-2.5 py-1.5 text-sm rounded border ${d?'bg-zinc-800 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-2 focus:ring-cyan-400`}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className={`block text-[10px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Gender *</label>
+                  <select
+                    value={newCharForm.gender}
+                    onChange={(e) => setNewCharForm(f => ({ ...f, gender: e.target.value }))}
+                    data-testid="new-char-gender-input"
+                    className={`w-full px-2.5 py-1.5 text-sm rounded border ${d?'bg-zinc-800 border-zinc-700 text-white':'bg-white border-zinc-300 text-zinc-950'} focus:outline-none focus:ring-2 focus:ring-cyan-400`}
+                  >
+                    <option value="female">Female</option>
+                    <option value="male">Male</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={`block text-[10px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Age (optional, label only)</label>
+                  <select
+                    value={newCharForm.age}
+                    onChange={(e) => setNewCharForm(f => ({ ...f, age: e.target.value }))}
+                    data-testid="new-char-age-input"
+                    className={`w-full px-2.5 py-1.5 text-sm rounded border ${d?'bg-zinc-800 border-zinc-700 text-white':'bg-white border-zinc-300 text-zinc-950'} focus:outline-none focus:ring-2 focus:ring-cyan-400`}
+                  >
+                    <option value="">—</option>
+                    <option value="young">young</option>
+                    <option value="adult">adult</option>
+                    <option value="elder">elder</option>
+                  </select>
+                </div>
+              </div>
+              <p className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>💡 After adding, click any segment → use Voice picker to assign it to this character.</p>
+            </div>
+            <div className={`px-5 py-3 border-t flex items-center justify-end gap-2 ${d?'border-zinc-700':'border-zinc-200'}`}>
+              <button
+                data-testid="add-char-cancel-btn"
+                onClick={() => setAddCharOpen(false)}
+                className={`px-3 py-1.5 text-[11px] font-bold rounded transition-colors ${d?'bg-zinc-800 text-white hover:bg-zinc-700':'bg-zinc-100 text-zinc-950 hover:bg-zinc-200'}`}
+              >Cancel</button>
+              <button
+                data-testid="add-char-submit-btn"
+                onClick={submitNewCharacter}
+                disabled={addingChar || !newCharForm.character_name.trim()}
+                className="px-3 py-1.5 text-[11px] font-bold rounded bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-colors"
+              >{addingChar ? "Adding…" : "✨ Add character"}</button>
             </div>
           </div>
         </div>

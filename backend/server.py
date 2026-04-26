@@ -2059,6 +2059,117 @@ async def clean_hallucinations(project_id: str, authorization: str = Header(None
     return {"dropped": dropped, "remaining": len(clean), "total_before": len(segs)}
 
 
+@api_router.post("/projects/{project_id}/add-actor")
+async def add_actor(project_id: str, payload: dict, authorization: str = Header(None)):
+    """➕ Manually add a new character/actor to the project.
+    Payload: {
+      "character_name": "Emperor",       # required
+      "khmer_name": "ព្រះចៅអធិរាជ",          # optional
+      "gender": "male" | "female",       # required
+      "age": "young" | "adult" | "elder",# optional, display only
+      "tts_provider": "edge" | "kiri" | "gemini",  # optional, defaults to "edge"
+      "voice": "km-KH-PisethNeural",     # optional
+      "kiri_voice": "Sothea",            # optional (for Kiri standard)
+      "kiri_clone_id": 123,              # optional (for Kiri clone)
+      "kiri_clone_jwt": "..."            # optional
+    }
+    Returns the new actor object. The caller assigns segments to this actor
+    afterwards by PATCHing segments[].speaker = new_id."""
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    name = (payload.get("character_name") or "").strip()
+    gender = (payload.get("gender") or "").strip().lower()
+    if not name:
+        raise HTTPException(status_code=400, detail="character_name is required")
+    if gender not in ("male", "female"):
+        raise HTTPException(status_code=400, detail="gender must be 'male' or 'female'")
+
+    actors = project.get("actors") or []
+    existing_ids = {a.get("id") for a in actors}
+
+    # Find the next free SPEAKER_XX id
+    n = 0
+    while True:
+        cand = f"SPEAKER_{n:02d}"
+        if cand not in existing_ids:
+            break
+        n += 1
+    new_id = cand
+
+    age = payload.get("age")
+    if isinstance(age, str) and age.lower() in ("young", "adult", "elder"):
+        age = age.lower()
+    else:
+        age = None
+    gender_tag = "Male" if gender == "male" else "Female"
+    label = f"{name} · {age} ({gender_tag})" if age else f"{name} ({gender_tag})"
+
+    new_actor = {
+        "id": new_id,
+        "label": label,
+        "character_name": name,
+        "khmer_character_name": (payload.get("khmer_name") or "").strip() or None,
+        "age_category": age,
+        "role": name,
+        "gender": gender,
+        "tts_provider": (payload.get("tts_provider") or "edge").strip().lower(),
+        "voice": payload.get("voice") or None,
+        "kiri_voice": payload.get("kiri_voice") or None,
+        "kiri_clone_id": payload.get("kiri_clone_id") or None,
+        "kiri_clone_jwt": payload.get("kiri_clone_jwt") or None,
+        "gemini_voice": payload.get("gemini_voice") or None,
+        "is_manual": True,  # flag so UI can show "manually added"
+    }
+    actors.append(new_actor)
+
+    await db.projects.update_one(
+        {"project_id": project_id},
+        {"$set": {"actors": actors, "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"actor": new_actor, "total_actors": len(actors)}
+
+
+@api_router.delete("/projects/{project_id}/actors/{actor_id}")
+async def delete_actor(project_id: str, actor_id: str, authorization: str = Header(None)):
+    """🗑️ Delete an actor. Any segments assigned to it are reassigned to the
+    first remaining actor (or left orphaned if no actors remain)."""
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    actors = project.get("actors") or []
+    actor_to_remove = next((a for a in actors if a.get("id") == actor_id), None)
+    if not actor_to_remove:
+        raise HTTPException(status_code=404, detail="Actor not found")
+
+    remaining_actors = [a for a in actors if a.get("id") != actor_id]
+    fallback_id = remaining_actors[0]["id"] if remaining_actors else None
+
+    # Reassign orphaned segments
+    segments = project.get("segments") or []
+    reassigned = 0
+    for s in segments:
+        if s.get("speaker") == actor_id:
+            s["speaker"] = fallback_id
+            s["audio_path"] = None  # invalidate cache — voice changed
+            reassigned += 1
+
+    await db.projects.update_one(
+        {"project_id": project_id},
+        {"$set": {
+            "actors": remaining_actors,
+            "segments": segments,
+            "audio_mix_dirty": reassigned > 0,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }},
+    )
+    return {"deleted": actor_id, "reassigned_to": fallback_id, "reassigned_count": reassigned}
+
+
 @api_router.post("/projects/{project_id}/translate-segments")
 async def translate_segments(project_id: str, target_language: str = Query("km"), authorization: str = Header(None)):
     from emergentintegrations.llm.chat import LlmChat, UserMessage
