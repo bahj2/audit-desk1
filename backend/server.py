@@ -171,15 +171,80 @@ def adjust_pitch(input_path: str, output_path: str, pitch_semitones: int):
 
 # --- Extracted helpers for transcribe_segments ---
 
+def is_whisper_hallucination(text: str) -> bool:
+    """Detect Whisper's classic hallucination patterns:
+    1. Same character/syllable repeated 3+ times ("孔子孔子孔子孔子", "啊啊啊啊")
+    2. Same word/phrase repeated 3+ times ("ខ្ញុំហ្នឹង ខ្ញុំហ្នឹង ខ្ញុំហ្នឹង")
+    3. Common Whisper "filler" phrases ("Thanks for watching", "字幕by")
+    4. Single character repeated heavily (>50% of text is one char)
+    """
+    if not text or len(text.strip()) < 2:
+        return True
+    t = text.strip()
+    import re as _re
+
+    # Check 1: same 2-3 char unit repeated >=3 times consecutively (no spaces)
+    for unit_len in (2, 3, 4):
+        if len(t) >= unit_len * 3:
+            unit = t[:unit_len]
+            if t.startswith(unit * 3):
+                return True
+
+    # Check 2: same WORD repeated 3+ times (e.g. "ខ្ញុំហ្នឹង ខ្ញុំហ្នឹង ខ្ញុំហ្នឹង")
+    words_lower = [w.lower() for w in t.split()]
+    if len(words_lower) >= 3:
+        # Look for any 1-3 word phrase that repeats 3+ times consecutively
+        for phrase_len in (1, 2, 3):
+            if len(words_lower) >= phrase_len * 3:
+                phrase = words_lower[:phrase_len]
+                consecutive_repeats = 1
+                for i in range(phrase_len, len(words_lower) - phrase_len + 1, phrase_len):
+                    if words_lower[i:i + phrase_len] == phrase:
+                        consecutive_repeats += 1
+                        if consecutive_repeats >= 3:
+                            return True
+                    else:
+                        break
+
+    # Check 3: common Whisper hallucination phrases (multilingual)
+    hallucination_phrases = [
+        "thanks for watching", "thank you for watching", "subscribe", "字幕",
+        "字幕志愿者", "由Amara.org社区提供", "MBC", "請不吝點贊", "translated by",
+        "字幕製作", "Subtitles", "Subscribe to my channel", "感謝觀看",
+    ]
+    t_lower = t.lower()
+    for phrase in hallucination_phrases:
+        if phrase.lower() in t_lower and len(t) < len(phrase) + 30:
+            return True
+
+    # Check 4: single character dominance (any length text)
+    stripped = t.replace(" ", "")
+    if len(stripped) >= 4:
+        from collections import Counter
+        c = Counter(stripped)
+        most = c.most_common(1)
+        if most and most[0][1] / max(1, len(stripped)) > 0.7:
+            return True
+
+    return False
+
+
 def merge_whisper_segments(raw_segments: list) -> list:
-    """Merge short Whisper segments into natural sentences."""
+    """Merge short Whisper segments into natural sentences.
+    Drops hallucinated segments (e.g. '孔子孔子孔子') so they never reach
+    translation/TTS — these come from Whisper running on music/silent video."""
     merged = []
     current = None
+    dropped = 0
     for seg in raw_segments:
         text = seg.get('text', '').strip()
         start = seg.get('start', 0)
         end = seg.get('end', 0)
         if not text:
+            continue
+        # Skip Whisper hallucinations — they pollute translation + TTS
+        if is_whisper_hallucination(text):
+            dropped += 1
             continue
         if current is None:
             current = {"start": start, "end": end, "text": text}
@@ -194,6 +259,8 @@ def merge_whisper_segments(raw_segments: list) -> list:
                 current = {"start": start, "end": end, "text": text}
     if current:
         merged.append(current)
+    if dropped > 0:
+        logger.info(f"merge_whisper_segments: dropped {dropped} hallucinated segments (e.g. repeated chars)")
     return merged
 
 
