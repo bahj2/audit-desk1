@@ -78,6 +78,8 @@ const Editor = () => {
   const [splittingSpeakers, setSplittingSpeakers] = useState(false);
   const [splitModal, setSplitModal] = useState(null); // {proposals:[{original_speaker_id, original_label, characters:[...]}]}
   const [splitSelections, setSplitSelections] = useState({}); // original_speaker_id → bool (apply or skip)
+  // 🧹 Clean hallucinated junk segments (Whisper repeats like "孔子孔子孔子")
+  const [cleaningHallucinations, setCleaningHallucinations] = useState(false);
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
@@ -769,6 +771,31 @@ const Editor = () => {
       setCharNameEdits({});
     } catch (e) {
       toast.error(e.response?.data?.detail || "Apply failed");
+    }
+  };
+
+  // 🧹 Clean junk Whisper hallucinations from existing segments
+  const cleanHallucinations = async () => {
+    if (cleaningHallucinations) return;
+    setCleaningHallucinations(true);
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/clean-hallucinations`, {},
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
+      );
+      const dropped = r.data?.dropped || 0;
+      const remaining = r.data?.remaining || 0;
+      if (dropped === 0) {
+        toast.success("✨ No junk segments found — your transcript is clean!");
+      } else {
+        const proj = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
+        if (proj.data?.segments) setSegments(proj.data.segments);
+        toast.success(`🧹 Removed ${dropped} junk segment${dropped === 1 ? '' : 's'} (${remaining} clean lines remain)`, { duration: 5000 });
+      }
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Cleanup failed");
+    } finally {
+      setCleaningHallucinations(false);
     }
   };
 
@@ -2195,6 +2222,19 @@ const Editor = () => {
                   title="Voice clustering sometimes merges similar-sounding characters (e.g. two men) into one speaker. AI re-analyzes the dialogue to split them into separate actors."
                 >
                   {splittingSpeakers ? "🔎 Splitting…" : "🔀 Find more characters"}
+                </button>
+                <button
+                  onClick={cleanHallucinations}
+                  disabled={cleaningHallucinations}
+                  data-testid="clean-hallucinations-btn"
+                  className={`px-2.5 py-1 rounded-sm text-[10px] font-bold border flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-wait ${
+                    d
+                      ? 'bg-rose-500/10 border-rose-500/40 text-rose-300 hover:bg-rose-500/20'
+                      : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                  }`}
+                  title="Remove garbage segments where Whisper hallucinated repeated text like '孔子孔子孔子' or 'Thanks for watching' on silent/music-only video sections."
+                >
+                  {cleaningHallucinations ? "🧹 Cleaning…" : "🧹 Remove junk segments"}
                 </button>
                 {actors.map((actor) => {
                   const isMale = actor.gender === 'male';

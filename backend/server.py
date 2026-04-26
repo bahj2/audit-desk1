@@ -1992,6 +1992,37 @@ Include ALL indices 0 to """ + str(len(segments)-1) + """. role MUST be in Engli
         raise HTTPException(status_code=500, detail=str(e))
 
 # Translate segments
+@api_router.post("/projects/{project_id}/clean-hallucinations")
+async def clean_hallucinations(project_id: str, authorization: str = Header(None)):
+    """Drop any segments whose original/translated text matches Whisper
+    hallucination patterns (repeated chars/phrases, "Thanks for watching",
+    etc.). Marks the audio mix dirty so next Generate Video re-builds clean."""
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    segs = project.get("segments") or []
+    clean = []
+    dropped = 0
+    for s in segs:
+        orig = s.get("original") or ""
+        trans = s.get("translated") or ""
+        if is_whisper_hallucination(orig) and (is_whisper_hallucination(trans) or not trans.strip()):
+            dropped += 1
+            continue
+        clean.append(s)
+    if dropped > 0:
+        await db.projects.update_one(
+            {"project_id": project_id},
+            {"$set": {
+                "segments": clean,
+                "audio_mix_dirty": True,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }},
+        )
+    return {"dropped": dropped, "remaining": len(clean), "total_before": len(segs)}
+
+
 @api_router.post("/projects/{project_id}/translate-segments")
 async def translate_segments(project_id: str, target_language: str = Query("km"), authorization: str = Header(None)):
     from emergentintegrations.llm.chat import LlmChat, UserMessage
