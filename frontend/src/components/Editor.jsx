@@ -800,18 +800,30 @@ const Editor = () => {
   };
 
   // 🔀 Find more characters — split merged speakers into multiple actors
-  const splitSpeakersByScript = async () => {
+  const splitSpeakersByScript = async (aggressive = false) => {
     if (!actors.length) { toast.error("No actors yet"); return; }
     if (!segments.some(s => s.translated)) { toast.error("Run translation first"); return; }
     setSplittingSpeakers(true);
     try {
       const r = await axios.post(
-        `${API}/projects/${projectId}/split-speakers-by-script`, {},
+        `${API}/projects/${projectId}/split-speakers-by-script${aggressive ? '?aggressive=true' : ''}`, {},
         { headers: { Authorization: `Bearer ${token}` }, timeout: 90000 }
       );
       const proposals = r.data?.proposals || [];
       if (!proposals.length) {
-        toast.success("✨ No hidden characters detected — your current speakers look correct");
+        if (!aggressive) {
+          // Offer aggressive retry with one click
+          toast((t) => (
+            <div className="flex items-center gap-2">
+              <span>✨ AI says current speakers look correct. Want a deeper search?</span>
+              <button data-testid="split-aggressive-retry"
+                onClick={() => { toast.dismiss(t.id); splitSpeakersByScript(true); }}
+                className="px-2 py-0.5 bg-violet-500 text-white rounded text-[10px] font-bold hover:bg-violet-600">Try harder</button>
+            </div>
+          ), { duration: 12000 });
+        } else {
+          toast.success("✨ Even with deeper search, AI is confident your current speakers are correct.");
+        }
         return;
       }
       // Default: pre-select all proposals as "apply"

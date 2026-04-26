@@ -2311,13 +2311,16 @@ async def apply_character_names(project_id: str, payload: dict, authorization: s
 
 
 @api_router.post("/projects/{project_id}/split-speakers-by-script")
-async def split_speakers_by_script(project_id: str, authorization: str = Header(None)):
+async def split_speakers_by_script(project_id: str, aggressive: bool = Query(False), authorization: str = Header(None)):
     """🔀 Find hidden characters within each existing speaker cluster.
     Diarization groups similar-sounding voices into one cluster (e.g. Emperor +
     Minister both male → merged). We ask Gemini to analyze each speaker's
     dialogue and detect if it actually contains multiple distinct characters
     based on content (regal language, form of address, topic, etc.).
-    Returns a proposal the user confirms before we split."""
+    
+    If aggressive=true, lowers confidence threshold from 0.6 to 0.4 and asks
+    Gemini to more eagerly suggest splits (useful when default returns 'no
+    proposals' but you suspect there really are merged characters)."""
     from emergentintegrations.llm.chat import LlmChat, UserMessage
     user = await get_current_user(authorization)
     project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
@@ -2373,8 +2376,8 @@ STRICT RULES:
 - ALL characters must be {gender_word}. If a dialogue line sounds like a different gender, it's still {gender_word} (spoken by someone playing that role) — trust the audio gender.
 - If 1 character only → return {{"num_characters": 1, "characters": []}}
 - Every idx from input MUST appear in exactly one character's segment_indices
-- confidence < 0.6 → "not sure", return num_characters=1
-- Only split with clear, consistent dialogue patterns
+- confidence < {0.4 if aggressive else 0.6} → "not sure", return num_characters=1
+- {"AGGRESSIVE MODE: Lean toward suggesting splits when you spot any difference in tone/topic/role." if aggressive else "Only split with clear, consistent dialogue patterns"}
 - reason: ONE short sentence (<80 chars)
 """
 
