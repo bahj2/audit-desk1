@@ -3496,13 +3496,91 @@ async def generate_video(project_id: str, burn_subtitles: bool = Query(False), a
 
 # File download
 @api_router.get("/files/{path:path}")
-async def download_file(path: str, authorization: str = Header(None), auth: str = Query(None)):
+async def download_file(path: str, request: Request, authorization: str = Header(None), auth: str = Query(None)):
+    """Stream files with HTTP Range support so the browser <video> element
+    can seek and load incrementally instead of buffering the entire file
+    (a 182MB clip would otherwise force a full blob download per page open)."""
     auth_header = authorization or (f"Bearer {auth}" if auth else None)
     user = await get_current_user(auth_header)
     if user.user_id not in path:
         raise HTTPException(status_code=403, detail="Access denied")
-    data, content_type = get_object(path)
-    return Response(content=data, media_type=content_type)
+
+    # Resolve absolute path. We use the LOCAL_STORAGE_DIR for direct file
+    # streaming so we can serve byte ranges efficiently.
+    from pathlib import Path as _P
+    abs_path = _P(str(LOCAL_STORAGE_DIR)) / path
+    if not abs_path.exists() or not abs_path.is_file():
+        # Fall back to put/get_object abstraction (S3, etc.) if file isn't on local disk
+        try:
+            data, content_type = get_object(path)
+            return Response(content=data, media_type=content_type, headers={"Accept-Ranges": "bytes"})
+        except Exception:
+            raise HTTPException(status_code=404, detail="File not found")
+
+    # Detect content-type from extension
+    import mimetypes as _mt
+    content_type, _ = _mt.guess_type(str(abs_path))
+    if not content_type:
+        content_type = "application/octet-stream"
+
+    file_size = abs_path.stat().st_size
+    range_header = request.headers.get("range") or request.headers.get("Range")
+
+    if range_header:
+        # Parse "bytes=START-END" — END is optional
+        try:
+            units, rng = range_header.split("=", 1)
+            if units.strip().lower() != "bytes":
+                raise ValueError("only bytes ranges supported")
+            start_str, _, end_str = rng.partition("-")
+            start = int(start_str) if start_str else 0
+            end = int(end_str) if end_str else file_size - 1
+        except Exception:
+            raise HTTPException(status_code=416, detail="Invalid Range header")
+
+        if start >= file_size:
+            raise HTTPException(status_code=416, detail="Range out of bounds")
+        end = min(end, file_size - 1)
+        chunk_size = end - start + 1
+
+        def _iter():
+            with open(abs_path, "rb") as fh:
+                fh.seek(start)
+                remaining = chunk_size
+                while remaining > 0:
+                    data = fh.read(min(64 * 1024, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        return StreamingResponse(
+            _iter(), status_code=206, media_type=content_type,
+            headers={
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(chunk_size),
+                "Cache-Control": "no-cache",
+            },
+        )
+
+    # No Range — stream the whole file but still advertise Range support
+    def _full_iter():
+        with open(abs_path, "rb") as fh:
+            while True:
+                data = fh.read(64 * 1024)
+                if not data:
+                    break
+                yield data
+
+    return StreamingResponse(
+        _full_iter(), media_type=content_type,
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(file_size),
+            "Cache-Control": "no-cache",
+        },
+    )
 
 # Quick translate
 @api_router.post("/translate")

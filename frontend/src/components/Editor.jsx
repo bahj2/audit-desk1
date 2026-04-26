@@ -105,11 +105,19 @@ const Editor = () => {
 
   const loadFile = useCallback(async (path, type) => {
     try {
+      // For video files, use a direct URL with ?auth= query param so the
+      // <video> element can stream + seek via HTTP Range requests.
+      // Fetching as Blob would force a full 100+MB download into RAM and
+      // block the UI. Audio is small enough that blob is fine.
+      if (type === 'video' || type === 'original') {
+        const directUrl = `${API}/files/${path}?auth=${encodeURIComponent(token)}`;
+        if (type === 'video') setVideoUrl(directUrl);
+        else setOriginalVideoUrl(directUrl);
+        return;
+      }
       const r = await axios.get(`${API}/files/${path}`, { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob' });
       const url = URL.createObjectURL(r.data);
       if (type === 'audio') setAudioUrl(url);
-      else if (type === 'video') setVideoUrl(url);
-      else if (type === 'original') setOriginalVideoUrl(url);
     } catch (e) { console.warn(`Load ${type} failed:`, e.message); }
   }, [token]);
 
