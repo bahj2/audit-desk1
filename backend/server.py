@@ -1392,10 +1392,46 @@ async def update_project(project_id: str, update: ProjectUpdate, authorization: 
         raise HTTPException(status_code=404, detail="Project not found")
     update_data = {k: v for k, v in update.model_dump().items() if v is not None}
     update_data["updated_at"] = datetime.now(timezone.utc).isoformat()
-    # If the caller is modifying segments or actors, mark the mix as dirty so the
-    # frontend knows "Generate Video" alone won't pick up the change — user must
-    # re-run "Generate Audio" to merge updated segments into dubbed_audio_path.
-    if "segments" in update_data or "actors" in update_data:
+    # Only mark dirty if segments/actors ACTUALLY changed (not on every PATCH).
+    # Frontend often re-PATCHes the same segments array on routine saves; we
+    # don't want to invalidate a fresh audio mix unnecessarily.
+    def _audio_relevant_diff(old_list, new_list):
+        if old_list is None or new_list is None:
+            return old_list != new_list
+        if len(old_list) != len(new_list):
+            return True
+        # Compare only the fields that affect TTS output / mix
+        relevant_keys = ("translated", "original", "speaker", "audio_path",
+                          "voice_override", "style", "speed", "volume",
+                          "custom_audio", "effect", "start", "end")
+        for a, b in zip(old_list, new_list):
+            if not isinstance(a, dict) or not isinstance(b, dict):
+                if a != b: return True
+                continue
+            for k in relevant_keys:
+                if a.get(k) != b.get(k):
+                    return True
+        return False
+    audio_dirty_change = False
+    if "segments" in update_data:
+        if _audio_relevant_diff(project.get("segments"), update_data["segments"]):
+            audio_dirty_change = True
+    if "actors" in update_data:
+        # Compare actor voice/provider fields that affect TTS routing
+        old_actors = project.get("actors") or []
+        new_actors = update_data["actors"] or []
+        actor_keys = ("tts_provider", "voice", "kiri_voice", "kiri_clone_id",
+                      "kiri_clone_jwt", "gemini_voice", "gender")
+        if len(old_actors) != len(new_actors):
+            audio_dirty_change = True
+        else:
+            for a, b in zip(old_actors, new_actors):
+                if not isinstance(a, dict) or not isinstance(b, dict):
+                    if a != b: audio_dirty_change = True; break
+                    continue
+                if any(a.get(k) != b.get(k) for k in actor_keys):
+                    audio_dirty_change = True; break
+    if audio_dirty_change:
         update_data["audio_mix_dirty"] = True
     await db.projects.update_one({"project_id": project_id}, {"$set": update_data})
     return await db.projects.find_one({"project_id": project_id}, {"_id": 0})
