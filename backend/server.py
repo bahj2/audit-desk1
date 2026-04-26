@@ -1986,7 +1986,8 @@ Return ONLY JSON array:
 [{"idx": 0, "role": "Boss"}, {"idx": 1, "role": "Wife"}, ...]
 Include ALL indices 0 to """ + str(len(segments)-1) + """. role MUST be in English."""
                     )
-                    detect_chat.with_model("openai", "gpt-5.2")
+                    # Claude Sonnet 4.6 — superior drama dialogue / subtext understanding
+                    detect_chat.with_model("anthropic", "claude-sonnet-4-6")
                     
                     dialogue_lines = []
                     for i, s in enumerate(segments):
@@ -2204,7 +2205,8 @@ async def translate_segments(project_id: str, target_language: str = Query("km")
 Return translations in exact same format: number followed by {target_lang_name} translation.
 Only output translations, nothing else."""
             )
-            chat.with_model("openai", "gpt-5.2")
+            # Gemini 3.1 Pro — best for Khmer/Asian languages, cheaper than GPT
+            chat.with_model("gemini", "gemini-3.1-pro-preview")
             input_text = "\n".join([f"{i}: {s['original']}" for i, s in enumerate(chunk)])
             translations = await chat.send_message(UserMessage(text=input_text))
             lines = translations.strip().split("\n")
@@ -2305,7 +2307,8 @@ Script (numbered by speaker):
             session_id=f"detect_chars_{project_id}_{uuid.uuid4().hex[:6]}",
             system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
         )
-        chat.with_model("openai", "gpt-5.2")
+        # Claude Sonnet 4.6 — character-name detection from dialogue cues
+        chat.with_model("anthropic", "claude-sonnet-4-6")
         response = await chat.send_message(UserMessage(text=prompt))
     except Exception as e:
         logger.error(f"detect-character-names LLM error: {e}")
@@ -2498,7 +2501,8 @@ STRICT RULES:
                 session_id=f"split_{project_id}_{spk}_{uuid.uuid4().hex[:6]}",
                 system_message="You are a precise script analyst. Output ONLY valid JSON, no prose, no markdown fences."
             )
-            chat.with_model("openai", "gpt-5.2")
+            # Claude Sonnet 4.6 — speaker splitting needs subtle relationship reasoning
+            chat.with_model("anthropic", "claude-sonnet-4-6")
             response = await chat.send_message(UserMessage(text=prompt))
         except Exception as e:
             logger.warning(f"split-speakers: LLM failed for {spk}: {e}")
@@ -3774,7 +3778,8 @@ async def quick_translate(request: TranslateRequest, authorization: str = Header
         session_id=f"quick_translate_{uuid.uuid4().hex[:8]}",
         system_message=f"You are a professional translator. Translate to {target_name}. Only output the {target_name} translation."
     )
-    chat.with_model("openai", "gpt-5.2")
+    # Gemini 3.1 Pro — best for Khmer/Asian translation
+    chat.with_model("gemini", "gemini-3.1-pro-preview")
     translated = await chat.send_message(UserMessage(text=request.chinese_text))
     return {"original": request.chinese_text, "translated": translated}
 
@@ -4523,7 +4528,8 @@ async def tool_translate_srt(srt: UploadFile = File(...), target_language: str =
     target_name = LANGUAGE_NAMES.get(target_language, target_language)
     chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"srt_{uuid.uuid4().hex[:6]}",
         system_message=f"Translate the following subtitles to {target_name}. Keep the same number of lines. Return ONLY the translated lines, one per line.")
-    chat.with_model("openai", "gpt-5.2")
+    # Gemini 3.1 Pro — best for Khmer/Asian SRT translation
+    chat.with_model("gemini", "gemini-3.1-pro-preview")
     result = await chat.send_message(UserMessage(text="\n".join(text_lines)))
     translated_lines = result.strip().split("\n")
     # Rebuild SRT with translated lines
@@ -4553,7 +4559,8 @@ async def tool_translate_text(req: TranslateTextReq, authorization: str = Header
     target_name = LANGUAGE_NAMES.get(req.target_language, req.target_language)
     chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"txt_{uuid.uuid4().hex[:6]}",
         system_message=f"Translate the text to {target_name}. Return ONLY the translation, nothing else.")
-    chat.with_model("openai", "gpt-5.2")
+    # Gemini 3.1 Pro — best for Khmer/Asian text translation
+    chat.with_model("gemini", "gemini-3.1-pro-preview")
     result = await chat.send_message(UserMessage(text=req.text))
     return {"translated": result.strip()}
 
@@ -4604,7 +4611,8 @@ async def tool_ai_clips(video: UploadFile = File(...), clip_count: int = Form(3)
             system_message=f"""Pick the {clip_count} most interesting/engaging moments from this video transcript.
 Each clip should be about {clip_duration} seconds long. Video is {duration:.0f}s total.
 Return ONLY a JSON array: [{{"start": 10.0, "end": 40.0, "reason": "..."}}]""")
-        chat.with_model("openai", "gpt-5.2")
+        # Claude Sonnet 4.6 — best at picking interesting moments / engagement analysis
+        chat.with_model("anthropic", "claude-sonnet-4-6")
         result = await chat.send_message(UserMessage(text=seg_text))
         clips_data = []
         try:
@@ -4756,7 +4764,8 @@ async def tool_voice_replace(video: UploadFile = File(...), extra_text: str = Fo
         
         chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"vr_{uuid.uuid4().hex[:6]}",
             system_message=f"Rewrite and translate the following speech into {target_name}. Make it sound natural and professional. If additional text is provided, incorporate it naturally. Return ONLY the translated text.")
-        chat.with_model("openai", "gpt-5.2")
+        # Gemini 3.1 Pro — best for Khmer/Asian speech rewriting
+        chat.with_model("gemini", "gemini-3.1-pro-preview")
         final_text = await chat.send_message(UserMessage(text=prompt_text))
         logger.info(f"Voice Replace: Final text ({len(final_text)} chars)")
         
