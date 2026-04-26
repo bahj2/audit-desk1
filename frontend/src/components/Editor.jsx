@@ -80,6 +80,9 @@ const Editor = () => {
   const [splitSelections, setSplitSelections] = useState({}); // original_speaker_id → bool (apply or skip)
   // 🧹 Clean hallucinated junk segments (Whisper repeats like "孔子孔子孔子")
   const [cleaningHallucinations, setCleaningHallucinations] = useState(false);
+  // 🔄 Pending KiriTTS resume after JWT expired mid-batch
+  // shape: { actorId, failedIndices: number[], doneCount, total }
+  const [pendingKiriResume, setPendingKiriResume] = useState(null);
   // ➕ Add character modal
   const [addCharOpen, setAddCharOpen] = useState(false);
   const [newCharForm, setNewCharForm] = useState({ character_name: "", khmer_name: "", gender: "female", age: "" });
@@ -734,7 +737,31 @@ const Editor = () => {
     setBatchRegenProgress(null);
 
     if (kiriJwtDead) {
-      toast.error(`Kiri clone JWT expired — re-connect KiriTTS to continue. Done ${doneCount}/${pool.length}.`, { duration: 8000 });
+      // Save pending state so we can auto-resume after user re-connects KiriTTS
+      setPendingKiriResume({
+        actorId,
+        failedIndices: failures.slice(),
+        doneCount,
+        total: pool.length,
+        actorLabel: actor.label || actor.id,
+      });
+      toast.error(
+        (t) => (
+          <div className="flex items-center gap-2 flex-wrap" data-testid="kiri-jwt-expired-toast">
+            <span>🔐 Kiri JWT expired — done {doneCount}/{pool.length}.</span>
+            <button data-testid="kiri-reconnect-btn"
+              onClick={() => {
+                toast.dismiss(t.id);
+                // Open VoicePicker for this actor so user can re-connect KiriTTS
+                setVoicePickerActorId(actorId);
+                setVoicePickerScope("actor");
+                setVoicePickerOpen(true);
+              }}
+              className="px-2 py-0.5 bg-cyan-600 text-white rounded text-[10px] font-bold hover:bg-cyan-700">Re-connect KiriTTS</button>
+          </div>
+        ),
+        { duration: 12000 }
+      );
       return;
     }
     if (failures.length === 0) {
@@ -767,6 +794,74 @@ const Editor = () => {
     setVoicePickerSegmentIdx(segIdx);
     setVoicePickerOpen(true);
   };
+
+  // 🔄 Auto-resume KiriTTS batch after user re-connects (JWT refreshed in localStorage)
+  // Watches `voxidub_kiri_session` localStorage key — when JWT changes, propagate new
+  // JWT to all kiri-using actors and surface a "Resume X lines" toast.
+  useEffect(() => {
+    if (!pendingKiriResume) return;
+    const checkAndResume = async () => {
+      let session = null;
+      try {
+        const raw = localStorage.getItem("voxidub_kiri_session");
+        session = raw ? JSON.parse(raw) : null;
+      } catch { session = null; }
+      if (!session?.jwt) return;
+      // Update every actor that uses KiriTTS with the fresh JWT (in-place)
+      const newJwt = session.jwt;
+      const refreshed = actors.map((a) =>
+        a.kiri_clone_id ? { ...a, kiri_clone_jwt: newJwt } : a
+      );
+      const changedAny = refreshed.some((a, i) => a.kiri_clone_jwt !== actors[i].kiri_clone_jwt);
+      if (changedAny) {
+        setActors(refreshed);
+        try {
+          await axios.patch(
+            `${API}/projects/${projectId}`,
+            { actors: refreshed },
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+        } catch { /* noop — JWT will still work for synthesis since backend reads from request */ }
+      }
+      // Offer one-click resume
+      const { actorId, failedIndices, doneCount, total, actorLabel } = pendingKiriResume;
+      const remaining = failedIndices.length;
+      toast.success(
+        (t) => (
+          <div className="flex items-center gap-2 flex-wrap" data-testid="kiri-resume-toast">
+            <span>✅ Kiri reconnected — {remaining} line{remaining === 1 ? '' : 's'} remaining for {actorLabel}</span>
+            <button data-testid="kiri-resume-btn"
+              onClick={() => {
+                toast.dismiss(t.id);
+                setPendingKiriResume(null);
+                batchRegenAllForActor(actorId, failedIndices);
+              }}
+              className="px-2 py-0.5 bg-emerald-600 text-white rounded text-[10px] font-bold hover:bg-emerald-700">
+              ▶ Resume {remaining} lines
+            </button>
+            <button
+              onClick={() => { toast.dismiss(t.id); setPendingKiriResume(null); }}
+              className="px-2 py-0.5 bg-zinc-200 text-zinc-700 rounded text-[10px] font-bold hover:bg-zinc-300">
+              Dismiss
+            </button>
+          </div>
+        ),
+        { duration: 20000 }
+      );
+    };
+    // Listen for cross-tab + same-tab session updates
+    const onStorage = (e) => {
+      if (e.key === "voxidub_kiri_session" && e.newValue) checkAndResume();
+    };
+    window.addEventListener("storage", onStorage);
+    // Same-tab: poll once after voice picker closes
+    const interval = setInterval(checkAndResume, 1500);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingKiriResume, voicePickerOpen]);
 
   // 🎭 Detect character names — ask Gemini to identify each speaker's character name
   // by analyzing the translated script (who's addressed by whom). No external DB needed.
