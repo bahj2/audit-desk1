@@ -201,6 +201,28 @@ const Editor = () => {
 
   useEffect(() => { fetchProject(); }, [fetchProject]);
 
+  // 🛡️ Global 404 guard — when the project no longer exists (deleted, expired, etc.)
+  // ANY axios call to /api/projects/{id} returns 404. We intercept once here and
+  // redirect to the dashboard so the user isn't stuck staring at error toasts.
+  useEffect(() => {
+    const interceptorId = axios.interceptors.response.use(
+      (r) => r,
+      (err) => {
+        const status = err?.response?.status;
+        const url = err?.config?.url || "";
+        if (status === 404 && url.includes(`/projects/${projectId}`)) {
+          toast.error("This project no longer exists. Returning to Dashboard…", {
+            id: "project-deleted",
+            duration: 3000,
+          });
+          setTimeout(() => { window.location.href = "/dashboard"; }, 2500);
+        }
+        return Promise.reject(err);
+      }
+    );
+    return () => { axios.interceptors.response.eject(interceptorId); };
+  }, [projectId]);
+
   const handleUpload = async (e) => {
     const file = e.target.files?.[0]; if (!file) return;
     setProcessingMsg("Uploading video...");
@@ -821,7 +843,11 @@ const Editor = () => {
             { actors: refreshed },
             { headers: { Authorization: `Bearer ${token}` } }
           );
-        } catch { /* noop — JWT will still work for synthesis since backend reads from request */ }
+        } catch (err) {
+          // Silently ignore — JWT will still work for synthesis since backend
+          // reads it from request payload. 404 (deleted project) is handled by savePatch.
+          if (err?.response?.status === 404) return;
+        }
       }
       // Offer one-click resume
       const { actorId, failedIndices, doneCount, total, actorLabel } = pendingKiriResume;
