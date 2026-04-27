@@ -1382,6 +1382,23 @@ async def get_project(project_id: str, authorization: str = Header(None)):
     project = await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}, {"_id": 0})
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    # 🛡️ Self-heal: if dubbed_*_path point to deleted files (disk cleanup, etc.),
+    # null them out so the frontend doesn't try to stream a missing file (would
+    # show a blank video player). Mark mix_dirty so user can regenerate.
+    repair = {}
+    for field in ("dubbed_video_path", "dubbed_audio_path", "bg_audio_path"):
+        p = project.get(field)
+        if p and not os.path.exists(os.path.join(str(LOCAL_STORAGE_DIR), p)):
+            repair[field] = None
+            project[field] = None
+    if repair:
+        repair["audio_mix_dirty"] = True
+        project["audio_mix_dirty"] = True
+        if project.get("status") == "completed":
+            repair["status"] = "audio_ready"
+            project["status"] = "audio_ready"
+        await db.projects.update_one({"project_id": project_id}, {"$set": repair})
+        logger.info(f"Self-healed stale file paths for {project_id}: {list(repair.keys())}")
     return project
 
 @api_router.patch("/projects/{project_id}")
