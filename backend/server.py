@@ -1122,67 +1122,6 @@ def smart_fit_audio(audio, target_duration_ms: int, max_speedup: float = 1.8):
     return audio[:target_duration_ms]
 
 
-def smart_fit_audio(audio, target_duration_ms: int, max_speedup: float = 1.8):
-    """Intelligently speed up audio to fit within segment duration.
-    
-    Used for clone voices (KiriTTS) where the natural speech is often slower
-    than the original speaker. Instead of hard-trimming (which cuts words),
-    this speeds up the audio using ffmpeg atempo to fit within the time slot.
-    
-    - If audio is shorter or equal: return as-is (no change)
-    - If audio is up to max_speedup× too long: speed it up to fit
-    - If audio is way too long (>max_speedup× over): speed up to max then trim remainder
-    """
-    if target_duration_ms <= 0 or len(audio) <= target_duration_ms:
-        return audio
-    
-    audio_ms = len(audio)
-    ratio = audio_ms / target_duration_ms  # e.g. 1.3 means 30% too long
-    
-    if ratio <= 1.0:
-        return audio
-    
-    # Cap the speedup to avoid robotic-sounding audio
-    speed = min(ratio, max_speedup)
-    
-    try:
-        from pydub import AudioSegment as _AS
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_in:
-            audio.export(tmp_in.name, format="wav")
-            in_path = tmp_in.name
-        out_path = in_path.replace(".wav", "_sfit.wav")
-        
-        # Build atempo filter chain (atempo range 0.5-2.0, chain for larger values)
-        atempo_filters = []
-        remaining = speed
-        while remaining > 2.0:
-            atempo_filters.append("atempo=2.0")
-            remaining /= 2.0
-        atempo_filters.append(f"atempo={remaining:.4f}")
-        af = ",".join(atempo_filters)
-        
-        cmd = ["ffmpeg", "-y", "-i", in_path, "-af", af, "-ac", "1", "-ar", "24000", out_path]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        if result.returncode == 0 and os.path.exists(out_path):
-            out = _AS.from_file(out_path)
-            os.unlink(out_path)
-            os.unlink(in_path)
-            # Final safety trim in case atempo didn't hit exact target
-            if len(out) > target_duration_ms:
-                out = out[:target_duration_ms]
-            logger.info(f"smart_fit_audio: {audio_ms}ms → {len(out)}ms (speed {speed:.2f}x, target {target_duration_ms}ms)")
-            return out
-        # Cleanup on failure
-        for p in (in_path, out_path):
-            if os.path.exists(p):
-                os.unlink(p)
-    except Exception as e:
-        logger.warning(f"smart_fit_audio failed, falling back to trim: {e}")
-    
-    # Fallback: hard-trim
-    return audio[:target_duration_ms]
-
-
 def apply_canvas_speed(audio, user_speed):
     """Apply the user's per-segment canvas speed slider via ffmpeg atempo.
     Called AFTER TTS synthesis for providers that don't accept a rate param
