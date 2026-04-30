@@ -657,6 +657,100 @@ def mix_audio_timeline(segment_audio_pairs: list, segments: list, total_duration
     return combined
 
 
+def extract_vocals_for_transcription(audio_path: str) -> str:
+    """Use Demucs AI to extract ONLY vocals from audio (remove music/sfx/noise).
+    Returns path to cleaned vocals WAV file (16kHz mono for Whisper).
+    If Demucs fails, returns the original audio_path unchanged."""
+    try:
+        import torch
+        import soundfile as sf
+        import numpy as np
+        from demucs.pretrained import get_model
+        from demucs.apply import apply_model
+
+        logger.info("Demucs: extracting clean vocals for transcription...")
+
+        wav_np, sr = sf.read(audio_path)
+        if wav_np.ndim == 1:
+            wav = torch.from_numpy(wav_np).float().unsqueeze(0)
+        else:
+            wav = torch.from_numpy(wav_np.T).float()
+
+        model = get_model('htdemucs')
+        model.eval()
+        model.cpu()
+
+        # Resample to model's sample rate if needed
+        if sr != model.samplerate:
+            from scipy.signal import resample
+            num_samples = int(wav.shape[-1] * model.samplerate / sr)
+            wav_np2 = wav.numpy()
+            resampled = np.array([resample(ch, num_samples) for ch in wav_np2])
+            wav = torch.from_numpy(resampled).float()
+            sr = model.samplerate
+
+        if wav.shape[0] == 1:
+            wav = wav.repeat(2, 1)
+
+        # Process in 30s chunks to save memory
+        CHUNK_SEC = 30
+        chunk_samples = CHUNK_SEC * sr
+        total_samples = wav.shape[-1]
+        num_chunks = max(1, (total_samples + chunk_samples - 1) // chunk_samples)
+        logger.info(f"Demucs vocals: {total_samples/sr:.0f}s audio, {num_chunks} chunks")
+
+        all_vocals = []
+        for ci in range(num_chunks):
+            start = ci * chunk_samples
+            end = min(start + chunk_samples, total_samples)
+            chunk = wav[:, start:end]
+
+            ref = chunk.mean(0)
+            mean_val = ref.mean()
+            std_val = ref.std()
+            chunk_norm = (chunk - mean_val) / (std_val + 1e-8)
+
+            with torch.no_grad():
+                sources = apply_model(model, chunk_norm.unsqueeze(0), device='cpu')
+
+            vocals_idx = model.sources.index('vocals')
+            vocals = sources[0, vocals_idx]
+            vocals = vocals * (std_val + 1e-8) + mean_val
+            all_vocals.append(vocals)
+
+            del sources, chunk, chunk_norm, vocals
+            logger.info(f"Demucs vocals chunk {ci+1}/{num_chunks} done")
+
+        final_vocals = torch.cat(all_vocals, dim=-1)
+
+        # Save as 16kHz mono WAV (Whisper format)
+        vocals_path = audio_path.replace(".wav", "_vocals.wav")
+        temp_stereo = audio_path.replace(".wav", "_voc_stereo.wav")
+        sf.write(temp_stereo, final_vocals.numpy().T, sr)
+
+        cmd = ["ffmpeg", "-y", "-i", temp_stereo, "-ar", "16000", "-ac", "1", vocals_path]
+        subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+
+        # Cleanup
+        try:
+            os.unlink(temp_stereo)
+        except Exception:
+            pass
+        del model, wav, final_vocals, all_vocals
+        torch.cuda.empty_cache() if torch.cuda.is_available() else None
+        import gc; gc.collect()
+
+        if os.path.exists(vocals_path) and os.path.getsize(vocals_path) > 1000:
+            logger.info(f"Demucs vocals extraction successful: {vocals_path}")
+            return vocals_path
+
+    except Exception as e:
+        logger.warning(f"Demucs vocal extraction failed, using raw audio: {e}")
+
+    return audio_path
+
+
+
 def extract_background_audio(video_path: str, project_id: str = None) -> bytes:
     """Extract audio from video, use Demucs AI (Python API) to remove human voice, keep only background music/sfx.
     Processes in 30-second chunks for progress tracking and lower memory usage."""
@@ -2053,8 +2147,31 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
             cmd = ["ffmpeg", "-y", "-i", input_path, "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", audio_path]
             subprocess.run(cmd, capture_output=True)
 
+            # Demucs vocal extraction: clean up audio before Whisper
+            # Removes background music/sfx/noise → Whisper gets clean vocals only
+            whisper_audio_path = audio_path
+            try:
+                # Extract at 44100Hz stereo first (Demucs needs this)
+                demucs_input = os.path.join(temp_dir, "audio_44k.wav")
+                cmd_44k = ["ffmpeg", "-y", "-i", input_path, "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", demucs_input]
+                subprocess.run(cmd_44k, capture_output=True, timeout=60)
+                if os.path.exists(demucs_input):
+                    cleaned = await asyncio.get_event_loop().run_in_executor(
+                        None, lambda: extract_vocals_for_transcription(demucs_input)
+                    )
+                    if cleaned != demucs_input and os.path.exists(cleaned):
+                        whisper_audio_path = cleaned
+                        logger.info("Using Demucs-cleaned vocals for Whisper transcription")
+                    # Cleanup demucs input
+                    try:
+                        os.unlink(demucs_input)
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.warning(f"Demucs pre-processing failed, using raw audio: {e}")
+
             stt = OpenAISpeechToText(api_key=EMERGENT_LLM_KEY)
-            with open(audio_path, "rb") as audio_file:
+            with open(whisper_audio_path, "rb") as audio_file:
                 response = await stt.transcribe(file=audio_file, model="whisper-1", response_format="verbose_json")
 
             # Auto-detect language from Whisper response
