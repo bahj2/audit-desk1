@@ -1671,8 +1671,8 @@ async def delete_project(project_id: str, authorization: str = Header(None)):
     project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    # Delete stored files
-    for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path"]:
+    # Delete stored files (original, dubbed audio/video, background, extracted)
+    for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "bg_audio_path", "extracted_audio_path"]:
         file_path = project.get(key)
         if file_path:
             try:
@@ -1686,14 +1686,21 @@ async def delete_project(project_id: str, authorization: str = Header(None)):
                 delete_object(actor["custom_voice"])
             except Exception:
                 pass
-    # Delete segment custom audio
+    # Delete segment audio cache + custom audio
     for seg in project.get("segments", []):
-        if seg.get("custom_audio"):
-            try:
-                delete_object(seg["custom_audio"])
-            except Exception:
-                pass
-    # Delete project folder
+        for seg_key in ("audio_path", "custom_audio"):
+            seg_file = seg.get(seg_key)
+            if seg_file:
+                try:
+                    # seg_audio files are stored directly in LOCAL_STORAGE_DIR
+                    full_path = os.path.join(str(LOCAL_STORAGE_DIR), seg_file)
+                    if os.path.exists(full_path):
+                        os.unlink(full_path)
+                    else:
+                        delete_object(seg_file)
+                except Exception:
+                    pass
+    # Delete project folder (voxidub/{project_id})
     project_dir = LOCAL_STORAGE_DIR / APP_NAME / project_id
     if project_dir.exists():
         import shutil
@@ -1701,7 +1708,25 @@ async def delete_project(project_id: str, authorization: str = Header(None)):
             shutil.rmtree(project_dir)
         except Exception:
             pass
+    # Delete upload/video/audio folders under user path
+    user_id = project.get("user_id", "")
+    for subdir in ("uploads", "video", "audio", "downloads"):
+        user_proj_dir = LOCAL_STORAGE_DIR / APP_NAME / subdir / user_id / project_id
+        if user_proj_dir.exists():
+            import shutil
+            try:
+                shutil.rmtree(user_proj_dir)
+            except Exception:
+                pass
+    # Glob-delete any remaining seg_audio files for this project
+    import glob
+    for f in glob.glob(str(LOCAL_STORAGE_DIR / f"seg_audio_{project_id}_*")):
+        try:
+            os.unlink(f)
+        except Exception:
+            pass
     await db.projects.delete_one({"project_id": project_id})
+    logger.info(f"Project {project_id} deleted with full disk cleanup")
     return {"success": True}
 
 @api_router.delete("/projects")
@@ -1710,22 +1735,49 @@ async def delete_all_projects(authorization: str = Header(None)):
     projects = await db.projects.find({"user_id": user.user_id}).to_list(1000)
     deleted = 0
     for project in projects:
-        for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path"]:
+        pid = project.get("project_id", "")
+        for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "bg_audio_path", "extracted_audio_path"]:
             file_path = project.get(key)
             if file_path:
                 try:
                     delete_object(file_path)
                 except Exception:
                     pass
-        project_dir = LOCAL_STORAGE_DIR / APP_NAME / project["project_id"]
+        # Delete segment audio cache
+        for seg in project.get("segments", []):
+            for seg_key in ("audio_path", "custom_audio"):
+                seg_file = seg.get(seg_key)
+                if seg_file:
+                    try:
+                        full_path = os.path.join(str(LOCAL_STORAGE_DIR), seg_file)
+                        if os.path.exists(full_path):
+                            os.unlink(full_path)
+                    except Exception:
+                        pass
+        project_dir = LOCAL_STORAGE_DIR / APP_NAME / pid
         if project_dir.exists():
             import shutil
             try:
                 shutil.rmtree(project_dir)
             except Exception:
                 pass
+        for subdir in ("uploads", "video", "audio", "downloads"):
+            user_proj_dir = LOCAL_STORAGE_DIR / APP_NAME / subdir / user.user_id / pid
+            if user_proj_dir.exists():
+                import shutil
+                try:
+                    shutil.rmtree(user_proj_dir)
+                except Exception:
+                    pass
+        import glob
+        for f in glob.glob(str(LOCAL_STORAGE_DIR / f"seg_audio_{pid}_*")):
+            try:
+                os.unlink(f)
+            except Exception:
+                pass
         deleted += 1
     await db.projects.delete_many({"user_id": user.user_id})
+    logger.info(f"Deleted all {deleted} projects for user {user.user_id} with full disk cleanup")
     return {"success": True, "deleted": deleted}
 
 # Duplicate project
