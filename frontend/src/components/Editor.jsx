@@ -889,8 +889,8 @@ const Editor = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingKiriResume, voicePickerOpen]);
 
-  // 🎭 Detect character names — ask Gemini to identify each speaker's character name
-  // by analyzing the translated script (who's addressed by whom). No external DB needed.
+  // 🎭 Detect character names — enhanced Strategy B+C
+  // Full-script analysis + voice samples for user confirmation
   const detectCharacterNames = async () => {
     if (!actors.length) { toast.error("No actors yet — run transcription first"); return; }
     if (!segments.some(s => s.translated)) { toast.error("Run translation first, then try again"); return; }
@@ -898,14 +898,15 @@ const Editor = () => {
     try {
       const r = await axios.post(
         `${API}/projects/${projectId}/detect-character-names`, {},
-        { headers: { Authorization: `Bearer ${token}` }, timeout: 60000 }
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 120000 }
       );
       const detections = r.data?.detections || [];
+      const analysisMode = r.data?.analysis_mode || "single_pass";
+      const totalLines = r.data?.total_script_lines || 0;
       if (!detections.length) {
         toast.error("AI couldn't identify any names. Keep current labels.");
         return;
       }
-      // Pre-populate edits with AI suggestions so user can tweak before applying
       const edits = {};
       detections.forEach(d => {
         edits[d.speaker_id] = {
@@ -915,7 +916,10 @@ const Editor = () => {
         };
       });
       setCharNameEdits(edits);
-      setCharNameModal({ detections });
+      setCharNameModal({ detections, analysisMode, totalLines });
+      if (analysisMode === "multi_pass") {
+        toast.success(`Full-script analysis completed (${totalLines} lines, multi-pass)`, { duration: 4000 });
+      }
     } catch (e) {
       toast.error(e.response?.data?.detail || "Character detection failed");
     } finally {
@@ -2399,7 +2403,7 @@ const Editor = () => {
                   }`}
                   title="AI reads your translated script and identifies each speaker's character name (e.g. 'Emperor', 'Tony Stark'). Works for any movie — no external database needed."
                 >
-                  {detectingChars ? "🔎 Analyzing…" : "🎭 Detect character names"}
+                  {detectingChars ? "🔎 Analyzing full script…" : "🎭 Detect character names"}
                 </button>
                 <button
                   onClick={splitSpeakersByScript}
@@ -2925,7 +2929,7 @@ const Editor = () => {
         token={token}
       />
 
-      {/* 🎭 Character-name detection review modal */}
+      {/* 🎭 Character-name detection review modal (Strategy B+C) */}
       {charNameModal && (
         <div
           data-testid="char-name-modal"
@@ -2935,32 +2939,77 @@ const Editor = () => {
           <div className={`w-full max-w-2xl max-h-[85vh] overflow-hidden rounded-lg shadow-2xl flex flex-col ${d?'bg-zinc-900 border border-zinc-700':'bg-white border border-zinc-200'}`}>
             <div className={`px-5 py-3 border-b flex items-center justify-between ${d?'border-zinc-700':'border-zinc-200'}`}>
               <div>
-                <h3 className={`text-sm font-bold ${d?'text-white':'text-zinc-950'}`}>🎭 AI-detected character names</h3>
-                <p className={`text-[11px] mt-0.5 ${d?'text-zinc-400':'text-zinc-500'}`}>Review & edit each name, then click Apply. Leave blank to skip a speaker.</p>
+                <h3 className={`text-sm font-bold ${d?'text-white':'text-zinc-950'}`}>
+                  AI Character Detection
+                </h3>
+                <p className={`text-[11px] mt-0.5 ${d?'text-zinc-400':'text-zinc-500'}`}>
+                  {charNameModal.analysisMode === "multi_pass"
+                    ? `Multi-pass analysis of ${charNameModal.totalLines} dialogue lines`
+                    : "Full script analysis"
+                  } — Review names, play voice samples, then Apply.
+                </p>
               </div>
               <button
                 data-testid="char-name-modal-close"
                 onClick={() => setCharNameModal(null)}
                 className={`text-lg leading-none px-2 py-1 rounded ${d?'text-zinc-400 hover:text-white hover:bg-zinc-800':'text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100'}`}
-              >×</button>
+              >x</button>
             </div>
             <div className="flex-1 overflow-y-auto px-5 py-3 space-y-3">
               {charNameModal.detections.map((d0) => {
                 const actor = actors.find(a => a.id === d0.speaker_id);
-                const isMale = actor?.gender === "male";
+                const isMale = (d0.gender || actor?.gender) === "male";
                 const conf = d0.confidence || 0;
-                const confColor = conf >= 0.75 ? (d?'text-emerald-400':'text-emerald-700') : conf >= 0.5 ? (d?'text-amber-400':'text-amber-700') : (d?'text-zinc-500':'text-zinc-400');
+                const confPercent = Math.round(conf * 100);
+                const confColor = conf >= 0.75 ? 'emerald' : conf >= 0.5 ? 'amber' : 'red';
+                const lineCount = d0.line_count || 0;
+                const totalTime = d0.total_time || 0;
+                const mins = Math.floor(totalTime / 60);
+                const secs = Math.round(totalTime % 60);
+                const timeStr = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
                 return (
                   <div key={d0.speaker_id} data-testid={`char-name-row-${d0.speaker_id}`} className={`rounded-md border p-3 ${d?'border-zinc-700 bg-zinc-800/50':'border-zinc-200 bg-zinc-50'}`}>
-                    <div className="flex items-center gap-2 mb-2">
+                    {/* Header: speaker ID, gender badge, stats, voice sample button */}
+                    <div className="flex items-center gap-2 mb-2 flex-wrap">
                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${isMale?(d?'bg-blue-900/40 text-blue-300':'bg-blue-100 text-blue-700'):(d?'bg-pink-900/40 text-pink-300':'bg-pink-100 text-pink-700')}`}>
-                        {d0.speaker_id} · {isMale?"Male":"Female"}
+                        {d0.speaker_id} {isMale ? "Male" : "Female"}
                       </span>
-                      <span className={`text-[10px] font-bold ${confColor}`}>
-                        {Math.round(conf * 100)}% confident
+                      <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>
+                        {lineCount} lines / {timeStr}
                       </span>
-                      {actor?.label && <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>current: {actor.label}</span>}
+                      {/* Confidence bar */}
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        <div className={`w-16 h-1.5 rounded-full overflow-hidden ${d?'bg-zinc-700':'bg-zinc-200'}`}>
+                          <div className={`h-full rounded-full transition-all bg-${confColor}-500`}
+                            style={{ width: `${confPercent}%` }} />
+                        </div>
+                        <span className={`text-[10px] font-bold text-${confColor}-${d?'400':'600'}`}>
+                          {confPercent}%
+                        </span>
+                      </div>
+                      {/* Voice sample play button */}
+                      {d0.voice_sample_start != null && (
+                        <button
+                          data-testid={`char-play-sample-${d0.speaker_id}`}
+                          onClick={() => {
+                            const vid = document.querySelector('video');
+                            if (vid) {
+                              vid.currentTime = d0.voice_sample_start;
+                              vid.play().catch(() => {});
+                              setTimeout(() => vid.pause(), (d0.voice_sample_end - d0.voice_sample_start) * 1000);
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                            d ? 'bg-teal-900/40 text-teal-300 hover:bg-teal-800/60 border border-teal-700/50'
+                              : 'bg-teal-50 text-teal-700 hover:bg-teal-100 border border-teal-200'
+                          }`}
+                          title={`Play voice sample ${d0.voice_sample_start.toFixed(1)}s - ${d0.voice_sample_end.toFixed(1)}s`}
+                        >
+                          <Play weight="fill" className="w-3 h-3" /> Listen
+                        </button>
+                      )}
                     </div>
+                    {/* Input fields: name, khmer, age */}
                     <div className="grid grid-cols-[1fr_1fr_90px] gap-2 mb-2">
                       <div>
                         <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Character name</label>
@@ -2970,27 +3019,27 @@ const Editor = () => {
                           onChange={(e) => setCharNameEdits(prev => ({ ...prev, [d0.speaker_id]: { ...prev[d0.speaker_id], character_name: e.target.value } }))}
                           placeholder="e.g. Emperor"
                           data-testid={`char-name-input-${d0.speaker_id}`}
-                          className={`w-full px-2 py-1 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
+                          className={`w-full px-2 py-1.5 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
                         />
                       </div>
                       <div>
-                        <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Khmer name (TTS-safe)</label>
+                        <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Khmer name</label>
                         <input
                           type="text"
                           value={charNameEdits[d0.speaker_id]?.khmer_name || ""}
                           onChange={(e) => setCharNameEdits(prev => ({ ...prev, [d0.speaker_id]: { ...prev[d0.speaker_id], khmer_name: e.target.value } }))}
                           placeholder="e.g. ព្រះចៅអធិរាជ"
                           data-testid={`char-khmer-input-${d0.speaker_id}`}
-                          className={`w-full px-2 py-1 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
+                          className={`w-full px-2 py-1.5 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-600':'bg-white border-zinc-300 text-zinc-950 placeholder-zinc-400'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
                         />
                       </div>
                       <div>
-                        <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`} title="Display only — voice never changes based on age">Age (label only)</label>
+                        <label className={`block text-[9px] font-bold uppercase tracking-wide mb-1 ${d?'text-zinc-400':'text-zinc-500'}`}>Age</label>
                         <select
                           value={charNameEdits[d0.speaker_id]?.age || ""}
                           onChange={(e) => setCharNameEdits(prev => ({ ...prev, [d0.speaker_id]: { ...prev[d0.speaker_id], age: e.target.value } }))}
                           data-testid={`char-age-input-${d0.speaker_id}`}
-                          className={`w-full px-2 py-1 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white':'bg-white border-zinc-300 text-zinc-950'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
+                          className={`w-full px-2 py-1.5 text-[12px] rounded border ${d?'bg-zinc-900 border-zinc-700 text-white':'bg-white border-zinc-300 text-zinc-950'} focus:outline-none focus:ring-1 focus:ring-amber-400`}
                         >
                           <option value="">—</option>
                           <option value="young">young</option>
@@ -2999,24 +3048,39 @@ const Editor = () => {
                         </select>
                       </div>
                     </div>
-                    {d0.reason && (
-                      <p className={`text-[10px] italic ${d?'text-zinc-500':'text-zinc-500'}`}>💡 {d0.reason}</p>
-                    )}
+                    {/* AI reasoning + relationships */}
+                    <div className="flex flex-col gap-0.5">
+                      {d0.reason && (
+                        <p className={`text-[10px] italic ${d?'text-zinc-500':'text-zinc-500'}`}>
+                          <span className={`font-bold not-italic ${d?'text-amber-400':'text-amber-600'}`}>Evidence:</span> {d0.reason}
+                        </p>
+                      )}
+                      {d0.relationships && (
+                        <p className={`text-[10px] italic ${d?'text-zinc-500':'text-zinc-500'}`}>
+                          <span className={`font-bold not-italic ${d?'text-cyan-400':'text-cyan-600'}`}>Relations:</span> {d0.relationships}
+                        </p>
+                      )}
+                    </div>
                   </div>
                 );
               })}
             </div>
-            <div className={`px-5 py-3 border-t flex items-center justify-end gap-2 ${d?'border-zinc-700':'border-zinc-200'}`}>
-              <button
-                data-testid="char-name-cancel-btn"
-                onClick={() => setCharNameModal(null)}
-                className={`px-3 py-1.5 text-[11px] font-bold rounded transition-colors ${d?'bg-zinc-800 text-white hover:bg-zinc-700':'bg-zinc-100 text-zinc-950 hover:bg-zinc-200'}`}
-              >Cancel</button>
-              <button
-                data-testid="char-name-apply-btn"
-                onClick={applyCharacterNames}
-                className="px-3 py-1.5 text-[11px] font-bold rounded bg-amber-500 hover:bg-amber-600 text-white transition-colors"
-              >Apply names</button>
+            <div className={`px-5 py-3 border-t flex items-center justify-between ${d?'border-zinc-700':'border-zinc-200'}`}>
+              <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>
+                {charNameModal.detections.length} speakers detected
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  data-testid="char-name-cancel-btn"
+                  onClick={() => setCharNameModal(null)}
+                  className={`px-3 py-1.5 text-[11px] font-bold rounded transition-colors ${d?'bg-zinc-800 text-white hover:bg-zinc-700':'bg-zinc-100 text-zinc-950 hover:bg-zinc-200'}`}
+                >Cancel</button>
+                <button
+                  data-testid="char-name-apply-btn"
+                  onClick={applyCharacterNames}
+                  className="px-3 py-1.5 text-[11px] font-bold rounded bg-amber-500 hover:bg-amber-600 text-white transition-colors"
+                >Apply names</button>
+              </div>
             </div>
           </div>
         </div>

@@ -647,7 +647,8 @@ def mix_audio_timeline(segment_audio_pairs: list, segments: list, total_duration
         for seg, audio in segment_audio_pairs:
             start_ms = int(seg.get("start", 0) * 1000)
             seg_duration_ms = int((seg.get("end", 0) - seg.get("start", 0)) * 1000)
-            audio = fit_audio_to_duration(audio, seg_duration_ms)
+            # Use smart_fit for all segments during final mix — prevents voice overflow
+            audio = smart_fit_audio(audio, seg_duration_ms)
             combined = combined.overlay(audio, position=start_ms)
     else:
         combined = segment_audio_pairs[0][1]
@@ -968,6 +969,123 @@ def trim_to_duration(audio, target_duration_ms: int):
     We never auto-compress — the user's canvas speed slider is authoritative."""
     if target_duration_ms <= 0 or len(audio) <= target_duration_ms:
         return audio
+    return audio[:target_duration_ms]
+
+
+def smart_fit_audio(audio, target_duration_ms: int, max_speedup: float = 1.8):
+    """Intelligently speed up audio to fit within segment duration.
+    
+    Used for clone voices (KiriTTS) where natural speech is often slower
+    than the original speaker. Instead of hard-trimming (which cuts words),
+    this speeds up the audio using ffmpeg atempo to fit within the time slot.
+    
+    - If audio fits: return as-is
+    - If audio is up to max_speedup too long: speed it up to fit
+    - If audio is way too long: speed up to max then trim remainder
+    """
+    if target_duration_ms <= 0 or len(audio) <= target_duration_ms:
+        return audio
+    
+    audio_ms = len(audio)
+    ratio = audio_ms / target_duration_ms
+    
+    if ratio <= 1.0:
+        return audio
+    
+    speed = min(ratio, max_speedup)
+    
+    try:
+        from pydub import AudioSegment as _AS
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_in:
+            audio.export(tmp_in.name, format="wav")
+            in_path = tmp_in.name
+        out_path = in_path.replace(".wav", "_sfit.wav")
+        
+        atempo_filters = []
+        remaining = speed
+        while remaining > 2.0:
+            atempo_filters.append("atempo=2.0")
+            remaining /= 2.0
+        atempo_filters.append(f"atempo={remaining:.4f}")
+        af = ",".join(atempo_filters)
+        
+        cmd = ["ffmpeg", "-y", "-i", in_path, "-af", af, "-ac", "1", "-ar", "24000", out_path]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if result.returncode == 0 and os.path.exists(out_path):
+            out = _AS.from_file(out_path)
+            os.unlink(out_path)
+            os.unlink(in_path)
+            if len(out) > target_duration_ms:
+                out = out[:target_duration_ms]
+            logger.info(f"smart_fit_audio: {audio_ms}ms -> {len(out)}ms (speed {speed:.2f}x, target {target_duration_ms}ms)")
+            return out
+        for p in (in_path, out_path):
+            if os.path.exists(p):
+                os.unlink(p)
+    except Exception as e:
+        logger.warning(f"smart_fit_audio failed, falling back to trim: {e}")
+    
+    return audio[:target_duration_ms]
+
+
+def smart_fit_audio(audio, target_duration_ms: int, max_speedup: float = 1.8):
+    """Intelligently speed up audio to fit within segment duration.
+    
+    Used for clone voices (KiriTTS) where the natural speech is often slower
+    than the original speaker. Instead of hard-trimming (which cuts words),
+    this speeds up the audio using ffmpeg atempo to fit within the time slot.
+    
+    - If audio is shorter or equal: return as-is (no change)
+    - If audio is up to max_speedup× too long: speed it up to fit
+    - If audio is way too long (>max_speedup× over): speed up to max then trim remainder
+    """
+    if target_duration_ms <= 0 or len(audio) <= target_duration_ms:
+        return audio
+    
+    audio_ms = len(audio)
+    ratio = audio_ms / target_duration_ms  # e.g. 1.3 means 30% too long
+    
+    if ratio <= 1.0:
+        return audio
+    
+    # Cap the speedup to avoid robotic-sounding audio
+    speed = min(ratio, max_speedup)
+    
+    try:
+        from pydub import AudioSegment as _AS
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_in:
+            audio.export(tmp_in.name, format="wav")
+            in_path = tmp_in.name
+        out_path = in_path.replace(".wav", "_sfit.wav")
+        
+        # Build atempo filter chain (atempo range 0.5-2.0, chain for larger values)
+        atempo_filters = []
+        remaining = speed
+        while remaining > 2.0:
+            atempo_filters.append("atempo=2.0")
+            remaining /= 2.0
+        atempo_filters.append(f"atempo={remaining:.4f}")
+        af = ",".join(atempo_filters)
+        
+        cmd = ["ffmpeg", "-y", "-i", in_path, "-af", af, "-ac", "1", "-ar", "24000", out_path]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if result.returncode == 0 and os.path.exists(out_path):
+            out = _AS.from_file(out_path)
+            os.unlink(out_path)
+            os.unlink(in_path)
+            # Final safety trim in case atempo didn't hit exact target
+            if len(out) > target_duration_ms:
+                out = out[:target_duration_ms]
+            logger.info(f"smart_fit_audio: {audio_ms}ms → {len(out)}ms (speed {speed:.2f}x, target {target_duration_ms}ms)")
+            return out
+        # Cleanup on failure
+        for p in (in_path, out_path):
+            if os.path.exists(p):
+                os.unlink(p)
+    except Exception as e:
+        logger.warning(f"smart_fit_audio failed, falling back to trim: {e}")
+    
+    # Fallback: hard-trim
     return audio[:target_duration_ms]
 
 
@@ -2264,11 +2382,18 @@ class PreviewRequest(BaseModel):
 
 @api_router.post("/projects/{project_id}/detect-character-names")
 async def detect_character_names(project_id: str, authorization: str = Header(None)):
-    """Analyze translated script with Gemini to identify character names per speaker.
-    Uses dialogue context — when a character is addressed by name by another speaker,
-    that tells us their character name. Works for any movie without TMDB/face lookup.
-    Returns [{speaker_id, character_name, khmer_name, confidence, reason}]."""
+    """Enhanced full-script character detection (Strategy B+C).
+    
+    For long movies (45min-1.5h):
+    - Analyzes the FULL script (no 200-line cap)
+    - For scripts > 400 lines: multi-pass chunked analysis + cross-validation
+    - Includes conversation pair context (who talks to whom)
+    - Returns voice sample timestamps for each speaker (Strategy C)
+    """
     from emergentintegrations.llm.chat import LlmChat, UserMessage
+    import json as _json
+    import re as _re
+
     user = await get_current_user(authorization)
     project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
     if not project:
@@ -2276,100 +2401,245 @@ async def detect_character_names(project_id: str, authorization: str = Header(No
     segments = project.get("segments", [])
     if not segments:
         raise HTTPException(status_code=400, detail="No segments to analyze")
-    # Need translated text
     if not any(s.get("translated") for s in segments):
         raise HTTPException(status_code=400, detail="Run translation first, then try again")
 
-    actors = project.get("actors", [])
-    # Build compact script — one line per segment with speaker tag
+    actors = project.get("actors", [])  # noqa: F841
+    speaker_ids = list({s.get("speaker") for s in segments if s.get("speaker")})
+    target_lang = project.get("target_language", "km")
+
+    # ── Build speaker statistics for prompt context ──
+    speaker_stats = {}
+    for i, s in enumerate(segments):
+        spk = s.get("speaker")
+        if not spk:
+            continue
+        if spk not in speaker_stats:
+            speaker_stats[spk] = {
+                "line_count": 0, "total_time": 0.0,
+                "first_seg_idx": i,
+                "sample_start": s.get("start", 0), "sample_end": min(s.get("start", 0) + 10, s.get("end", 0)),
+                "gender": s.get("gender", "unknown"),
+                "talks_to": set(), "talked_by": set(),
+            }
+        st = speaker_stats[spk]
+        st["line_count"] += 1
+        st["total_time"] += (s.get("end", 0) - s.get("start", 0))
+        # Conversation pairs: who speaks right before/after this speaker
+        if i > 0 and segments[i - 1].get("speaker") and segments[i - 1]["speaker"] != spk:
+            st["talked_by"].add(segments[i - 1]["speaker"])
+        if i < len(segments) - 1 and segments[i + 1].get("speaker") and segments[i + 1]["speaker"] != spk:
+            st["talks_to"].add(segments[i + 1]["speaker"])
+
+    # ── Build full script with conversation flow numbers ──
     script_lines = []
     for i, s in enumerate(segments):
         spk = s.get("speaker", "UNKNOWN")
         text = s.get("translated") or s.get("original") or ""
         if text.strip():
             script_lines.append(f"[{spk}] {text.strip()}")
-    script = "\n".join(script_lines[:200])  # cap at 200 lines to stay under token budget
 
-    speaker_ids = list({s.get("speaker") for s in segments if s.get("speaker")})
-    target_lang = project.get("target_language", "km")
+    # ── Speaker context summary for the prompt ──
+    speaker_ctx = []
+    for spk in speaker_ids:
+        st = speaker_stats.get(spk, {})
+        gender = st.get("gender", "unknown")
+        lines = st.get("line_count", 0)
+        time_s = round(st.get("total_time", 0), 1)
+        talks_to = ", ".join(st.get("talks_to", set())) or "none"
+        talked_by = ", ".join(st.get("talked_by", set())) or "none"
+        speaker_ctx.append(
+            f"  {spk}: gender={gender}, {lines} lines, {time_s}s total, "
+            f"converses_with=[{talks_to}], addressed_by=[{talked_by}]"
+        )
+    speaker_context_block = "\n".join(speaker_ctx)
 
-    prompt = f"""You are analyzing a dubbed movie script to identify character names.
+    CHUNK_SIZE = 400  # lines per chunk for multi-pass
 
-Each line is tagged with its speaker ID like [SPEAKER_00]. There are {len(speaker_ids)} unique speakers: {speaker_ids}.
+    def _build_prompt(script_text: str, is_chunk: bool = False, chunk_num: int = 0, total_chunks: int = 1) -> str:
+        chunk_note = ""
+        if is_chunk:
+            chunk_note = f"\n\nNOTE: This is chunk {chunk_num}/{total_chunks} of a long movie script. Some characters may only appear in other chunks. Focus on what you can identify from THIS chunk's dialogue."
+        return f"""You are analyzing a dubbed movie/drama script to identify character names for a dubbing tool.
 
-Your task: For EACH speaker_id, determine their character name from dialogue clues AND their apparent age group (just for display — we never change the voice based on age).
-Look for:
-1. When another speaker addresses them by name (e.g. "Tony, watch out!" → the NEXT or REPLYING speaker is likely Tony)
-2. When they introduce themselves ("I am Emperor...")
-3. Titles + role clues (Emperor, Herald, Maid Lin, Prime Minister Du, etc.)
+There are {len(speaker_ids)} unique speakers: {speaker_ids}.
+
+SPEAKER STATISTICS (use this context for better identification):
+{speaker_context_block}
+
+Your task: For EACH speaker_id that appears in the script below, determine their character name from dialogue clues.
+
+ANALYSIS STRATEGY (follow this order):
+1. DIRECT ADDRESS: When speaker A says "ទេ ម្ចាស់ក្រុម!" → the person A is talking TO is "ម្ចាស់ក្រុម" (Group Leader). Check who speaks right BEFORE or AFTER A.
+2. SELF-INTRODUCTION: "ខ្ញុំជាអធិរាជ" → this speaker is "អធិរាជ" (Emperor)
+3. TITLE/ROLE CLUES: Royal language ("ព្រះអង្គ"), humble servant language ("ខ្ញុំព្រះអង្គ"), military commands, etc.
+4. CONVERSATION PAIRS: Use the "converses_with" stats above. If SPEAKER_00 always talks to SPEAKER_01, they are likely in the same scenes — analyze their dialogue as a pair to figure out roles (master/servant, emperor/minister, husband/wife, etc.)
+5. SCENE CONTEXT: Characters who speak consecutively are likely in the same scene. Use scene context to narrow down identities.
 
 Return STRICT JSON array, one object per speaker_id. NO extra text, NO markdown fences.
-Schema: [{{"speaker_id": "SPEAKER_00", "character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "age": "adult", "confidence": 0.85, "reason": "addressed as 'Your Majesty'"}}]
+Schema: [{{"speaker_id": "SPEAKER_00", "character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "age": "adult", "confidence": 0.85, "reason": "addressed as 'Your Majesty' by SPEAKER_01", "relationships": "commands SPEAKER_01, father of SPEAKER_02"}}]
 
 STRICT RULES:
-- character_name: MAX 3 WORDS. Short, clean title or name. Examples: "Emperor", "Master Shen", "Court Official", "Du Qingheng", "Imperial Herald". NEVER long descriptions like "Royal decree messenger / court official (announcing imperial order)". Pick THE most likely short form.
-- age: one of "young" (child/teen), "adult" (20s-40s), "elder" (50s+), or null if unclear. This is display info only — we do NOT change voice based on this.
-- confidence: 0.0-1.0. Use >=0.7 only if you're genuinely certain from dialogue.
-- If unsure of name, set character_name to null and confidence < 0.5.
-- khmer_name: Khmer-script transliteration (e.g. "Tony" → "ថូនី", "Emperor" → "ព្រះចៅអធិរាជ"). If character_name is null, khmer_name is null.
-- reason: ONE short sentence with dialogue evidence (<100 chars).
+- character_name: MAX 3 WORDS. Short title or name. Examples: "Emperor", "Du Qingheng", "Court Official". NEVER long descriptions.
+- For Chinese dramas: Use the character's Chinese name (romanized) if mentioned, e.g. "Du Qingheng", "Lin Mochen". Otherwise use title like "Emperor", "Crown Prince".
+- age: one of "young" (child/teen), "adult" (20s-40s), "elder" (50s+), or null.
+- confidence: 0.0-1.0. Only >=0.7 if genuinely certain. Be HONEST about uncertainty.
+- khmer_name: Khmer-script transliteration. If character_name is null, khmer_name is null.
+- reason: ONE sentence with specific dialogue evidence (<120 chars). Cite the exact words that identify them.
+- relationships: Brief note on how this speaker relates to others (e.g. "servant of SPEAKER_00", "lover of SPEAKER_02"). Can be null.
+- EVERY speaker_id in the script MUST have an entry, even if confidence is low.
+{chunk_note}
 
-Script (numbered by speaker):
-{script}
+Script:
+{script_text}
 """
 
-    try:
-        chat = LlmChat(
-            api_key=EMERGENT_LLM_KEY,
-            session_id=f"detect_chars_{project_id}_{uuid.uuid4().hex[:6]}",
-            system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
-        )
-        # Claude Sonnet 4.6 — character-name detection from dialogue cues
-        chat.with_model("anthropic", "claude-sonnet-4-6")
-        response = await chat.send_message(UserMessage(text=prompt))
-    except Exception as e:
-        logger.error(f"detect-character-names LLM error: {e}")
-        raise HTTPException(status_code=500, detail=f"Character detection failed: {str(e)[:200]}")
-
-    # Parse JSON — strip common LLM artifacts (```json fences, stray text)
-    raw = (response or "").strip()
-    if raw.startswith("```"):
-        raw = raw.strip("`")
-        if raw.lower().startswith("json"):
-            raw = raw[4:].strip()
-        raw = raw.strip("`").strip()
-    # find first [ and last ]
-    if "[" in raw and "]" in raw:
-        raw = raw[raw.index("["): raw.rindex("]") + 1]
-    import json as _json
-    try:
-        detections = _json.loads(raw)
-        if not isinstance(detections, list):
+    def _parse_llm_json(raw_text: str) -> list:
+        """Parse LLM response to JSON array, handling common artifacts."""
+        raw = (raw_text or "").strip()
+        if raw.startswith("```"):
+            raw = raw.strip("`")
+            if raw.lower().startswith("json"):
+                raw = raw[4:].strip()
+            raw = raw.strip("`").strip()
+        if "[" in raw and "]" in raw:
+            raw = raw[raw.index("["): raw.rindex("]") + 1]
+        result = _json.loads(raw)
+        if not isinstance(result, list):
             raise ValueError("response is not a list")
-    except Exception as e:
-        logger.error(f"detect-character-names JSON parse failed: {e}, raw={raw[:300]}")
-        raise HTTPException(status_code=500, detail="Could not parse AI response. Try again.")
+        return result
 
-    # Filter/sanitize + enforce short names
     def _shorten(name: str) -> str:
-        """Force short 1-3 word names. Strip parenthetical/slash clutter."""
         if not name:
             return ""
         s = str(name).strip()
-        # drop parentheticals "(xxx)"
-        import re as _re
         s = _re.sub(r"\([^)]*\)", "", s).strip()
-        # keep only text before first "/" or ","
         for sep in ("/", ","):
             if sep in s:
                 s = s.split(sep)[0].strip()
-        # max 3 words
         words = s.split()[:3]
-        # drop trailing connector words like "and", "or", "the"
         while words and words[-1].lower() in {"and", "or", "the", "a", "an", "of", "with"}:
             words.pop()
         return " ".join(words).strip()
 
+    total_lines = len(script_lines)
+    logger.info(f"detect-character-names: {total_lines} script lines, {len(speaker_ids)} speakers")
+
+    # ── Single-pass for short scripts, multi-pass for long ones ──
+    if total_lines <= CHUNK_SIZE:
+        # SHORT MOVIE: single-pass analysis with full script
+        script_text = "\n".join(script_lines)
+        prompt = _build_prompt(script_text)
+        try:
+            chat = LlmChat(
+                api_key=EMERGENT_LLM_KEY,
+                session_id=f"detect_chars_{project_id}_{uuid.uuid4().hex[:6]}",
+                system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
+            )
+            chat.with_model("anthropic", "claude-sonnet-4-6")
+            response = await chat.send_message(UserMessage(text=prompt))
+        except Exception as e:
+            logger.error(f"detect-character-names LLM error: {e}")
+            raise HTTPException(status_code=500, detail=f"Character detection failed: {str(e)[:200]}")
+        try:
+            detections = _parse_llm_json(response)
+        except Exception as e:
+            logger.error(f"detect-character-names JSON parse failed: {e}")
+            raise HTTPException(status_code=500, detail="Could not parse AI response. Try again.")
+    else:
+        # LONG MOVIE (>400 lines): multi-pass chunked analysis
+        chunks = []
+        for start in range(0, total_lines, CHUNK_SIZE):
+            chunks.append(script_lines[start:start + CHUNK_SIZE])
+        total_chunks = len(chunks)
+        logger.info(f"detect-character-names: long script → {total_chunks} chunks of ~{CHUNK_SIZE} lines")
+
+        # Pass 1: Analyze each chunk independently
+        chunk_results = []
+        for ci, chunk in enumerate(chunks):
+            chunk_text = "\n".join(chunk)
+            prompt = _build_prompt(chunk_text, is_chunk=True, chunk_num=ci + 1, total_chunks=total_chunks)
+            try:
+                chat = LlmChat(
+                    api_key=EMERGENT_LLM_KEY,
+                    session_id=f"detect_chars_{project_id}_c{ci}_{uuid.uuid4().hex[:6]}",
+                    system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
+                )
+                chat.with_model("anthropic", "claude-sonnet-4-6")
+                resp = await chat.send_message(UserMessage(text=prompt))
+                parsed = _parse_llm_json(resp)
+                chunk_results.extend(parsed)
+            except Exception as e:
+                logger.warning(f"detect-character-names chunk {ci} failed: {e}")
+
+        if not chunk_results:
+            raise HTTPException(status_code=500, detail="All chunk analyses failed. Try again.")
+
+        # Pass 2: Merge + cross-validate — pick highest-confidence name per speaker
+        merged = {}  # speaker_id → best detection
+        for d in chunk_results:
+            if not isinstance(d, dict):
+                continue
+            spk = d.get("speaker_id")
+            if not spk:
+                continue
+            try:
+                conf = float(d.get("confidence", 0))
+            except (TypeError, ValueError):
+                conf = 0.0
+            if spk not in merged or conf > merged[spk].get("_conf", 0):
+                d["_conf"] = conf
+                merged[spk] = d
+
+        # Pass 3: Cross-validation — send summary of chunk results + full context for final confirmation
+        summary_lines = []
+        for spk_id, det in merged.items():
+            name = det.get("character_name", "unknown")
+            reason = det.get("reason", "")
+            summary_lines.append(f"{spk_id}: suggested '{name}' (reason: {reason})")
+        summary_text = "\n".join(summary_lines)
+
+        # Only do cross-validation if we have multiple chunks
+        if total_chunks > 1:
+            # Take first 50 + last 50 lines as context anchors
+            context_lines = script_lines[:50] + ["... (middle of script omitted) ..."] + script_lines[-50:]
+            cross_prompt = f"""You are cross-validating character name assignments for a long movie ({total_lines} dialogue lines, {len(speaker_ids)} speakers).
+
+Previous chunk-by-chunk analysis suggested these names:
+{summary_text}
+
+SPEAKER STATISTICS:
+{speaker_context_block}
+
+Script excerpt (first 50 + last 50 lines for context):
+{chr(10).join(context_lines)}
+
+Task: Review the suggested names above. For each speaker:
+1. CONFIRM if the name seems correct based on the full context
+2. CORRECT if you see a better name from the context
+3. BOOST confidence if multiple chunks agree on the same name
+
+Return STRICT JSON array with your final verdict per speaker_id:
+[{{"speaker_id": "SPEAKER_00", "character_name": "Emperor", "khmer_name": "ព្រះចៅអធិរាជ", "age": "adult", "confidence": 0.85, "reason": "confirmed across chunks - royal commands", "relationships": "commands SPEAKER_01"}}]
+
+Same rules: MAX 3 WORD names, honest confidence, Khmer transliteration.
+"""
+            try:
+                chat = LlmChat(
+                    api_key=EMERGENT_LLM_KEY,
+                    session_id=f"detect_chars_{project_id}_xval_{uuid.uuid4().hex[:6]}",
+                    system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
+                )
+                chat.with_model("anthropic", "claude-sonnet-4-6")
+                xval_resp = await chat.send_message(UserMessage(text=cross_prompt))
+                detections = _parse_llm_json(xval_resp)
+            except Exception as e:
+                logger.warning(f"Cross-validation failed, using chunk results: {e}")
+                detections = list(merged.values())
+        else:
+            detections = list(merged.values())
+
+    # ── Sanitize + build voice samples ──
     VALID_AGES = {"young", "adult", "elder"}
     clean = []
     for d in detections:
@@ -2386,15 +2656,41 @@ Script (numbered by speaker):
         except (TypeError, ValueError):
             conf = 0.0
         short_name = _shorten(name) if isinstance(name, str) else None
+        st = speaker_stats.get(spk, {})
         clean.append({
             "speaker_id": spk,
             "character_name": short_name if short_name else None,
             "khmer_name": (khmer.strip() if isinstance(khmer, str) and khmer.strip() else None),
             "age": age if isinstance(age, str) and age.lower() in VALID_AGES else None,
             "confidence": max(0.0, min(1.0, conf)),
-            "reason": (d.get("reason") or "")[:100],
+            "reason": (d.get("reason") or "")[:120],
+            "relationships": (d.get("relationships") or "")[:150],
+            # Strategy C: voice sample info for user confirmation
+            "voice_sample_start": round(st.get("sample_start", 0), 1),
+            "voice_sample_end": round(st.get("sample_end", 0), 1),
+            "line_count": st.get("line_count", 0),
+            "total_time": round(st.get("total_time", 0), 1),
+            "gender": st.get("gender", "unknown"),
         })
-    return {"detections": clean, "target_language": target_lang}
+
+    # Ensure all speakers have an entry (even if AI missed them)
+    detected_speakers = {d["speaker_id"] for d in clean}
+    for spk in speaker_ids:
+        if spk not in detected_speakers:
+            st = speaker_stats.get(spk, {})
+            clean.append({
+                "speaker_id": spk,
+                "character_name": None, "khmer_name": None, "age": None,
+                "confidence": 0.0, "reason": "Not identified by AI",
+                "relationships": None,
+                "voice_sample_start": round(st.get("sample_start", 0), 1),
+                "voice_sample_end": round(st.get("sample_end", 0), 1),
+                "line_count": st.get("line_count", 0),
+                "total_time": round(st.get("total_time", 0), 1),
+                "gender": st.get("gender", "unknown"),
+            })
+
+    return {"detections": clean, "target_language": target_lang, "total_script_lines": total_lines, "analysis_mode": "multi_pass" if total_lines > CHUNK_SIZE else "single_pass"}
 
 
 @api_router.post("/projects/{project_id}/apply-character-names")
@@ -2914,7 +3210,11 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
         os.unlink(tts_path)
 
     if seg_duration_ms > 0 and not raw:
-        audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
+        # Kiri clone/standard: smart speed-up to fit instead of hard-trim
+        if used_provider in ("kiri_clone", "kiri_standard"):
+            audio_seg = smart_fit_audio(audio_seg, seg_duration_ms)
+        else:
+            audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
 
     # Apply voice filter/character effect (telephone, robot, teenager, giant, etc.)
     seg_effect = str(seg.get("effect") or "").strip()
@@ -3224,7 +3524,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             # Enforce user's canvas speed (Kiri ignores speed param natively)
                             audio_seg = apply_canvas_speed(audio_seg, seg_speed)
                             if seg_duration_ms > 0:
-                                audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
+                                audio_seg = smart_fit_audio(audio_seg, seg_duration_ms)
                             return (seg, audio_seg)
                         except Exception as e:
                             logger.warning(f"Kiri CLONE attempt {attempt+1}/2 failed: {str(e)[:150]}")
@@ -3244,7 +3544,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             # Enforce user's canvas speed (Kiri ignores speed param natively)
                             audio_seg = apply_canvas_speed(audio_seg, seg_speed)
                             if seg_duration_ms > 0:
-                                audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
+                                audio_seg = smart_fit_audio(audio_seg, seg_duration_ms)
                             return (seg, audio_seg)
                         except Exception as e:
                             logger.warning(f"Kiri TTS attempt {attempt+1}/2 failed: {str(e)[:150]}")
