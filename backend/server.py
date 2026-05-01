@@ -647,8 +647,8 @@ def mix_audio_timeline(segment_audio_pairs: list, segments: list, total_duration
         for seg, audio in segment_audio_pairs:
             start_ms = int(seg.get("start", 0) * 1000)
             seg_duration_ms = int((seg.get("end", 0) - seg.get("start", 0)) * 1000)
-            # Use smart_fit for all segments during final mix — prevents voice overflow
-            audio = smart_fit_audio(audio, seg_duration_ms)
+            # Trim audio to fit segment — no speed-up (clone = natural pace)
+            audio = trim_to_duration(audio, seg_duration_ms)
             combined = combined.overlay(audio, position=start_ms)
     else:
         combined = segment_audio_pairs[0][1]
@@ -3318,11 +3318,8 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
         os.unlink(tts_path)
 
     if seg_duration_ms > 0 and not raw:
-        # Kiri clone/standard: smart speed-up to fit instead of hard-trim
-        if used_provider in ("kiri_clone", "kiri_standard"):
-            audio_seg = smart_fit_audio(audio_seg, seg_duration_ms)
-        else:
-            audio_seg = fit_audio_to_duration(audio_seg, seg_duration_ms)
+        # Clone voice = natural pace, just trim if overflow (no speed-up)
+        audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
 
     # Apply voice filter/character effect (telephone, robot, teenager, giant, etc.)
     seg_effect = str(seg.get("effect") or "").strip()
@@ -3632,7 +3629,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             # Enforce user's canvas speed (Kiri ignores speed param natively)
                             audio_seg = apply_canvas_speed(audio_seg, seg_speed)
                             if seg_duration_ms > 0:
-                                audio_seg = smart_fit_audio(audio_seg, seg_duration_ms)
+                                audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
                             return (seg, audio_seg)
                         except Exception as e:
                             logger.warning(f"Kiri CLONE attempt {attempt+1}/2 failed: {str(e)[:150]}")
@@ -3652,7 +3649,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             # Enforce user's canvas speed (Kiri ignores speed param natively)
                             audio_seg = apply_canvas_speed(audio_seg, seg_speed)
                             if seg_duration_ms > 0:
-                                audio_seg = smart_fit_audio(audio_seg, seg_duration_ms)
+                                audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
                             return (seg, audio_seg)
                         except Exception as e:
                             logger.warning(f"Kiri TTS attempt {attempt+1}/2 failed: {str(e)[:150]}")
