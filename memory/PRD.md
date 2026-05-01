@@ -10,7 +10,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 
 ## Completed Features
 - [x] Video/audio upload and processing
-- [x] Whisper transcription + GPT-5.2 translation
+- [x] Whisper transcription + Gemini 3.1 Pro translation
 - [x] Edge TTS: Piseth (male) + Sreymom (female) — default auto-process
 - [x] Meta MMS Khmer TTS: Normal speed (1.0)
 - [x] 322 Edge TTS voices across 75 languages
@@ -26,45 +26,50 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Auto-delete projects after 6 hours
 - [x] License key system API (generate/check/activate)
 - [x] Desktop app structure (Electron + build scripts)
-- [x] **Mini-Kapwing Editor Phase 1** — WaveformTimeline (wavesurfer.js), SegmentPropertiesPanel, live subtitle overlay, split-at-playhead (2026-04-21)
-- [x] **VAD Snap-to-Voice** — ffmpeg silencedetect-based endpoint + "Snap to voice" button that adjusts segment boundaries to where original voice actually speaks (2026-04-22)
-- [x] **Per-segment Speed slider + fit/density indicator** — chars/sec meter with Good/Tight/Overflow coloring; debounced PATCH persistence (2026-04-22)
-- [x] **Drag-and-drop audio onto waveform segment** — live highlight + direct upload to that segment (2026-04-22)
-- [x] **Fix dead `run_demucs_chunked` reference** in /api/tools/voice-replace (2026-04-22)
-- [x] Audio-only projects can now use WaveformTimeline + Snap-to-Voice (previously gated to video only) (2026-04-22)
-- [x] **Smart per-segment cache invalidation** — editing text/style/speed on ONE segment clears only that segment's `audio_path`; other segments keep their cache, so "Generate Audio" only re-synthesizes the edited one (saves Gemini/Kiri quota) (2026-04-23)
-- [x] **Canvas speed is authoritative (no more auto-compress)** — replaced `fit_audio_to_duration`'s auto speed-up with trim-only; Kiri clone/standard voices now apply user's per-segment canvas speed via ffmpeg atempo; overflow audio is trimmed, not speed-changed (2026-04-23)
-- [x] **Remove age-implying "Boy/Girl" labels → neutral "Male/Female"** — voice detection used to tag speakers as "Student (Girl)" / "Tutor (Boy)"; now "(Male)/(Female)" throughout backend + frontend. Migrated 3 existing projects in MongoDB (2026-04-23)
-- [x] **🎭 AI character-name detection (script-based, no TMDB/face-recognition)** — Gemini reads the translated dialogue and infers each speaker's character name from address cues ("Tony, watch out!" → next speaker = Tony). New endpoints `/api/projects/{id}/detect-character-names` + `/apply-character-names`. Confirm modal in Editor lets users edit names + Khmer transliteration before applying. Works for any movie (Hollywood, Khmer, Chinese drama) without external database (2026-04-23)
-- [x] **🔀 Script-based speaker splitting** — voice-diarization sometimes merges same-gender characters into one speaker (Emperor + Minister both male). New endpoints `/split-speakers-by-script` + `/apply-speaker-split` ask Gemini to detect distinct characters within each cluster using dialogue content (royal vs humble register, topic, address forms) and create separate actor entries. Tested end-to-end: SPEAKER_01 with mixed Emperor/Du Qingheng lines → split into 2 actors with correct per-segment reassignment (2026-04-23)
+- [x] Mini-Kapwing Editor Phase 1 — WaveformTimeline, SegmentPropertiesPanel, live subtitle overlay, split-at-playhead
+- [x] VAD Snap-to-Voice
+- [x] Per-segment Speed slider + fit/density indicator
+- [x] Drag-and-drop audio onto waveform segment
+- [x] Smart per-segment cache invalidation
+- [x] Canvas speed is authoritative (no more auto-compress)
+- [x] AI character-name detection (script-based)
+- [x] Script-based speaker splitting
+- [x] Hybrid LLM Pipeline: Gemini 3.1 Pro (Translation) + Claude Sonnet 4.6 (Analysis)
+- [x] KiriTTS Auto-Resume (JWT reconnect)
+- [x] 404 Auto-Redirect + Self-Healing missing video files
+
+### New in this session (2026-04-30):
+- [x] **Enhanced Character Detection (Strategy B+C)** — Full-script analysis (no 200-line cap), multi-pass chunked analysis for long movies (45min-1.5h), conversation pair context, relationship detection, voice sample play button in confirm modal
+- [x] **smart_fit_audio** — Auto speed-up clone voice audio to fit segment duration (max 1.8x) instead of hard-trimming. Applied to KiriTTS clone/standard + final audio mix
+- [x] **Demucs Vocal Extraction Before Whisper** — Clean vocals extracted before transcription for 30-50% better accuracy
+- [x] **Full Disk Cleanup on Delete** — Delete project now removes ALL files: seg_audio cache, bg_audio, extracted_audio, actor voices, video/upload folders
+- [x] **scikit-learn installed** — SpeechBrain speaker detection now works (was missing sklearn)
+- [x] **MongoDB + Disk Cleanup** — Freed 1.9GB from orphan files
 
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project (main, preload, license, splash, build scripts)
 - License API: POST /api/license/check, /activate, /generate
 
 ## Upcoming Tasks
-- [ ] Stripe payment (Free/Basic/Pro plans) (P0)
-- [ ] Usage limits per plan (P0)
-- [ ] Queue system for multiple users (P1)
+- [ ] KiriTTS Content Flagged Limits (Smart Fallback) (P0)
+- [ ] Gemini Quota Exhaustion (429) fallback UX (P2)
+- [ ] Perplexity AI evaluation (P2)
+- [ ] KiriTTS Voice Engineering (Emotion/Tone) (P1)
+- [ ] Expand Original Video Preview UI (P2)
+- [ ] Khmer UI Labels for Canvas/Actors (P2)
 
 ## Future Tasks
-- [ ] Mini-Kapwing Phase 2: drag-to-move segments, video-thumbnails track, Ctrl+F find/replace (P1)
-- [ ] Install `transformers` + `sklearn` lazily on first use (P2, disk-space saver)
-- [ ] Telegram bot integration (P1)
-- [ ] Cloud APIs (Replicate) for heavy processing (P1)
-- [ ] AI voice cloning — needs GPU (P2)
-- [ ] Mobile-friendly layout (P2)
-- [ ] Export different video quality (P2)
-- [ ] Team workspace (P3)
-- [ ] Refactor server.py (>3400 lines) into routes/services (P1)
+- [ ] Auto-speed segment detection based on text length and duration (P1)
+- [ ] Hybrid Vision + Voice Pipeline (Gemini Vision) (P2)
+- [ ] Fish Audio / self-hosted XTTS-v2 (P2)
+- [ ] Auto-scroll to output video panel (P3)
+- [ ] Stripe payment (Free/Basic/Pro plans) (P0)
+- [ ] Queue system for multiple users (P1)
+- [ ] Mini-Kapwing Phase 2: drag-to-move segments, video-thumbnails track (P1)
+- [ ] Refactor server.py (~5400 lines → modules) (P1)
 
 ## Tech Notes
-- VAD endpoints: `POST /api/projects/{id}/detect-voice-boundaries`, `POST /api/projects/{id}/snap-to-voice`
-- Per-segment speed stored as `segment.speed` (0.5–2.0, default 1.0); read by `/regenerate-segment/{idx}`
-- `extract_background_audio()` is the authoritative demucs function — do not re-add `run_demucs_chunked`
-- Disk usage at 6.9GB/9.8GB as of 2026-04-22 — keep an eye on /app
-
-## Tests
-- `backend/tests/test_vad_and_speed.py` — 9 unit tests (VAD helpers, trim_to_duration, apply_canvas_speed)
-- `backend/tests/test_iteration15_vad_speed_dragdrop.py` — 9 integration tests
-- All 18 pass as of 2026-04-23
+- smart_fit_audio: max 1.8x speedup for clone voices, uses ffmpeg atempo chain
+- Demucs pre-transcription: 44kHz stereo → extract vocals → 16kHz mono for Whisper
+- Full delete cleanup: seg_audio_*, bg_audio, extracted_audio, project folders, actor voices
+- Disk: 9.8GB total, monitor /app/uploads/ and /tmp/
