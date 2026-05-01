@@ -3790,31 +3790,52 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
         tts_pairs = []
         import time as _time
         queue_status[project_id] = {"status": "processing", "step": "generating_audio", "progress": 0, "total": len(tts_segments), "started_at": _time.time()}
+
+        # ── Incremental generation: reuse cached segment audio ──
+        cached_pairs = []
+        uncached_segments = []
+        for seg in tts_segments:
+            cached = seg.get("audio_path")
+            if cached:
+                cached_full = os.path.join(str(LOCAL_STORAGE_DIR), cached)
+                if os.path.exists(cached_full):
+                    try:
+                        cached_audio = AudioSegment.from_file(cached_full)
+                        cached_pairs.append((seg, cached_audio))
+                        continue
+                    except Exception:
+                        pass
+            uncached_segments.append(seg)
+
+        if cached_pairs:
+            logger.info(f"Reusing {len(cached_pairs)} cached segments, generating {len(uncached_segments)} new")
+        queue_status[project_id]["total"] = len(uncached_segments)
+        queue_status[project_id]["cached"] = len(cached_pairs)
         
-        # Check if any actor uses Gemini TTS
-        has_gemini = any(actor_provider_map.get(seg.get("speaker"), "edge") == "gemini" for seg in tts_segments)
+        # Check if any uncached actor uses Gemini TTS
+        has_gemini = any(actor_provider_map.get(seg.get("speaker"), "edge") == "gemini" for seg in uncached_segments)
         
         if has_gemini:
             # Process one at a time with delay to avoid Gemini rate limits (10/min)
-            for idx, seg in enumerate(tts_segments):
+            for idx, seg in enumerate(uncached_segments):
                 result = await generate_single_tts(seg)
                 if result is not None:
                     tts_pairs.append(result)
                 queue_status[project_id]["progress"] = idx + 1
-                logger.info(f"TTS segment {idx+1}/{len(tts_segments)} done")
-                if idx < len(tts_segments) - 1 and actor_provider_map.get(seg.get("speaker"), "edge") == "gemini":
+                logger.info(f"TTS segment {idx+1}/{len(uncached_segments)} done")
+                if idx < len(uncached_segments) - 1 and actor_provider_map.get(seg.get("speaker"), "edge") == "gemini":
                     await asyncio.sleep(7)
         else:
-            # Standard batch processing for Edge/Google Cloud
-            for i in range(0, len(tts_segments), TTS_BATCH_SIZE):
-                batch = tts_segments[i:i + TTS_BATCH_SIZE]
+            # Standard batch processing for Edge/Google Cloud/Kiri
+            for i in range(0, len(uncached_segments), TTS_BATCH_SIZE):
+                batch = uncached_segments[i:i + TTS_BATCH_SIZE]
                 results = await asyncio.gather(*[generate_single_tts(seg) for seg in batch])
                 tts_pairs.extend([r for r in results if r is not None])
-                queue_status[project_id]["progress"] = min(i + TTS_BATCH_SIZE, len(tts_segments))
-                logger.info(f"TTS batch {i // TTS_BATCH_SIZE + 1}: {len([r for r in results if r])} generated ({queue_status[project_id]['progress']}/{len(tts_segments)})")
+                queue_status[project_id]["progress"] = min(i + TTS_BATCH_SIZE, len(uncached_segments))
+                logger.info(f"TTS batch {i // TTS_BATCH_SIZE + 1}: {len([r for r in results if r])} generated ({queue_status[project_id]['progress']}/{len(uncached_segments)})")
 
-        # Combine custom + TTS, sort by segment order
-        all_pairs = custom_pairs + tts_pairs
+        # Combine cached + new + custom, sort by segment order
+        all_pairs = custom_pairs + cached_pairs + tts_pairs
         segment_audio_pairs = sorted(all_pairs, key=lambda p: p[0].get("id", 0))
 
         if not segment_audio_pairs:
