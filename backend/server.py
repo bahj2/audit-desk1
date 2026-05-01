@@ -387,26 +387,34 @@ def get_speaker_classifier():
     """Lazy load SpeechBrain ECAPA-TDNN speaker embedding model."""
     global _speaker_classifier
     if _speaker_classifier is None:
-        from speechbrain.inference.speaker import EncoderClassifier
-        cache_dir = os.path.join(str(Path.home()), ".cache", "spkrec-ecapa")
-        os.makedirs(cache_dir, exist_ok=True)
-        _speaker_classifier = EncoderClassifier.from_hparams(
-            source="speechbrain/spkrec-ecapa-voxceleb",
-            savedir=cache_dir
-        )
-        logger.info("SpeechBrain ECAPA-TDNN speaker model loaded")
+        try:
+            from speechbrain.inference.speaker import EncoderClassifier
+            cache_dir = os.path.join(str(Path.home()), ".cache", "spkrec-ecapa")
+            os.makedirs(cache_dir, exist_ok=True)
+            _speaker_classifier = EncoderClassifier.from_hparams(
+                source="speechbrain/spkrec-ecapa-voxceleb",
+                savedir=cache_dir
+            )
+            logger.info("SpeechBrain ECAPA-TDNN speaker model loaded")
+        except Exception as e:
+            logger.warning(f"SpeechBrain model unavailable (ML deps may not be installed): {e}")
+            return None
     return _speaker_classifier
 
 def detect_speakers_audio(audio_path: str, segments: list) -> list:
     """Detect speakers from audio using SpeechBrain embeddings + clustering.
     Also detects gender using pitch analysis (F0)."""
-    import torch
     import numpy as np
     import wave
     import struct
-    from sklearn.cluster import AgglomerativeClustering
 
     classifier = get_speaker_classifier()
+    if classifier is None:
+        logger.warning("SpeechBrain unavailable, using fallback speaker assignment")
+        return apply_fallback_speakers(segments)
+
+    import torch
+    from sklearn.cluster import AgglomerativeClustering
     
     # Read full audio
     with wave.open(audio_path, 'r') as wf:
@@ -1166,6 +1174,12 @@ AUTO_PROCESS_TIMEOUT_MS = 600000
 # FastAPI app
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
+
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint for deployment."""
+    return {"status": "ok"}
 
 
 def strip_oid(doc):
@@ -5341,8 +5355,11 @@ if os.path.isdir(FRONTEND_BUILD):
 @app.on_event("startup")
 async def startup():
     logger.info("Storage initialized (local)")
-    # Preload SpeechBrain model in background to speed up first use
-    asyncio.get_event_loop().run_in_executor(None, get_speaker_classifier)
+    # Preload SpeechBrain model in background — wrapped in try/except for low-memory deployments
+    try:
+        asyncio.get_event_loop().run_in_executor(None, get_speaker_classifier)
+    except Exception as e:
+        logger.warning(f"SpeechBrain preload skipped (may not be available): {e}")
     # Auto-cleanup DISABLED per user request — projects now persist forever
     # until the user manually deletes them. Old code kept for reference.
     # asyncio.create_task(auto_cleanup_old_projects())
