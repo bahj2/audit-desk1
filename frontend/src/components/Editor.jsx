@@ -305,7 +305,7 @@ const Editor = () => {
     finally { setExtractingBg(false); stopProgressPoll(); }
   };
 
-  const generateAudio = async () => {
+  const generateAudio = async (forceRegen = false) => {
     setProcessingMsg("Generating voices...");
     startProgressPoll();
     // Poll helper — reused by both sync-ack path and timeout fallback
@@ -338,7 +338,7 @@ const Editor = () => {
     };
     try {
       const r = await axios.post(
-        `${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}&studio_polish=${studioPolish}`,
+        `${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}&studio_polish=${studioPolish}&force_regen=${forceRegen}`,
         {},
         { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 }
       );
@@ -2235,10 +2235,19 @@ const Editor = () => {
 
             {segments.some(s => s.translated || s.custom_audio) && (
               <>
-                <button onClick={generateAudio} disabled={!!processingMsg} data-testid="generate-audio-btn"
-                  className="w-full py-2.5 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold rounded-sm hover:bg-emerald-100 transition-all disabled:opacity-40">
-                  <SpeakerHigh className="w-3.5 h-3.5 inline mr-1" /> Generate Khmer Audio
+                <button onClick={() => generateAudio(false)} disabled={!!processingMsg} data-testid="generate-audio-btn"
+                  className={`w-full py-2.5 border text-xs font-semibold rounded-sm transition-all disabled:opacity-40 ${d ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20' : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'}`}>
+                  <SpeakerHigh className="w-3.5 h-3.5 inline mr-1" /> Generate Audio (Smart)
                 </button>
+                <div className="flex gap-1.5 -mt-0.5">
+                  <button onClick={() => generateAudio(true)} disabled={!!processingMsg} data-testid="generate-audio-full-btn"
+                    className={`flex-1 py-1.5 border text-[10px] font-bold rounded-sm transition-all disabled:opacity-40 ${d ? 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:bg-zinc-700 hover:text-white' : 'bg-zinc-50 border-zinc-200 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700'}`}>
+                    Regen All From Zero
+                  </button>
+                  <p className={`flex-1 text-[9px] flex items-center ${d?'text-zinc-600':'text-zinc-400'}`}>
+                    Smart = skip cached segments
+                  </p>
+                </div>
 
                 {/* One-tap clone+generate: assigns Kiri clones to matching-gender actors, then audio, then video */}
                 <button

@@ -3474,7 +3474,7 @@ async def get_bg_audio(project_id: str, authorization: str = Header(None)):
 
 
 @api_router.post("/projects/{project_id}/generate-audio-segments")
-async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_volume: int = Query(0), voice_volume: int = Query(100), voice_duck: bool = Query(True), studio_polish: bool = Query(False), authorization: str = Header(None)):
+async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_volume: int = Query(0), voice_volume: int = Query(100), voice_duck: bool = Query(True), studio_polish: bool = Query(False), force_regen: bool = Query(False), authorization: str = Header(None)):
     import time
     import io
     from pydub import AudioSegment
@@ -3498,7 +3498,7 @@ async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_vol
     # returns 200 immediately and lets the worker finish. Frontend polls
     # /projects/{id}/status for completion.
     if len(segments) > 0:
-        asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish))
+        asyncio.create_task(_generate_audio_background(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish, force_regen))
         # Mark project as processing so UI shows progress
         await db.projects.update_one(
             {"project_id": project_id},
@@ -3507,12 +3507,12 @@ async def generate_audio_segments(project_id: str, speed: int = Query(2), bg_vol
         queue_status[project_id] = {"position": 0, "status": "generating_audio", "step": "tts"}
         return {"status": "processing", "message": f"Generating audio for {len(segments)} segments in background. Check progress bar."}
 
-    return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish)
+    return await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish, force_regen)
 
-async def _generate_audio_background(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True, studio_polish=False):
+async def _generate_audio_background(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True, studio_polish=False, force_regen=False):
     """Background audio generation for long videos or when Demucs is needed."""
     try:
-        await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish)
+        await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck, studio_polish, force_regen)
         queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}
     except Exception as e:
         logger.error(f"Background audio generation failed: {e}")
@@ -3522,7 +3522,7 @@ async def _generate_audio_background(project_id, project, segments, speed, user,
             {"$set": {"status": "error", "updated_at": datetime.now(timezone.utc).isoformat()}}
         )
 
-async def _generate_audio_sync(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True, studio_polish=False):
+async def _generate_audio_sync(project_id, project, segments, speed, user, bg_volume=0, voice_volume=100, voice_duck=True, studio_polish=False, force_regen=False):
     import io
     from pydub import AudioSegment
     import edge_tts
@@ -3794,21 +3794,26 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
         # ── Incremental generation: reuse cached segment audio ──
         cached_pairs = []
         uncached_segments = []
-        for seg in tts_segments:
-            cached = seg.get("audio_path")
-            if cached:
-                cached_full = os.path.join(str(LOCAL_STORAGE_DIR), cached)
-                if os.path.exists(cached_full):
-                    try:
-                        cached_audio = AudioSegment.from_file(cached_full)
-                        cached_pairs.append((seg, cached_audio))
-                        continue
-                    except Exception:
-                        pass
-            uncached_segments.append(seg)
+        if force_regen:
+            # Force regenerate ALL segments from zero
+            uncached_segments = list(tts_segments)
+            logger.info(f"Force regen: regenerating all {len(uncached_segments)} segments from zero")
+        else:
+            for seg in tts_segments:
+                cached = seg.get("audio_path")
+                if cached:
+                    cached_full = os.path.join(str(LOCAL_STORAGE_DIR), cached)
+                    if os.path.exists(cached_full):
+                        try:
+                            cached_audio = AudioSegment.from_file(cached_full)
+                            cached_pairs.append((seg, cached_audio))
+                            continue
+                        except Exception:
+                            pass
+                uncached_segments.append(seg)
 
-        if cached_pairs:
-            logger.info(f"Reusing {len(cached_pairs)} cached segments, generating {len(uncached_segments)} new")
+            if cached_pairs:
+                logger.info(f"Reusing {len(cached_pairs)} cached segments, generating {len(uncached_segments)} new")
         queue_status[project_id]["total"] = len(uncached_segments)
         queue_status[project_id]["cached"] = len(cached_pairs)
         
