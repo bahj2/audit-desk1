@@ -378,61 +378,42 @@ const Editor = () => {
   };
 
   // One-click "Upgrade & Generate with my Clone" flow:
-  //   1. Read KiriTTS session from localStorage (must be connected already)
-  //   2. Assign Kiri clones to actors by matching gender (skip already-assigned)
+  //   1. User uploads reference audio via VoxCPM2 in Voice Picker
+  //   2. Assign VoxCPM2 clone to all actors
   //   3. Trigger Generate Audio (background)
   //   4. After audio completes → auto-trigger Generate Video
   const generateWithMyClone = async () => {
-    // Step 1: check Kiri connection
-    let kiriSession = null;
-    try {
-      const raw = localStorage.getItem("voxidub_kiri_session");
-      kiriSession = raw ? JSON.parse(raw) : null;
-    } catch { kiriSession = null; }
-
-    if (!kiriSession?.clones?.length) {
-      toast.error("Connect KiriTTS first: open any segment → Voice → 🔐 Connect KiriTTS", { duration: 5000 });
-      return;
-    }
     if (!actors.length) { toast.error("No actors detected yet"); return; }
 
-    // Step 2: assign clones to matching-gender actors (overwrites whatever they had)
-    const cloneMales = kiriSession.clones.filter(c => (c.gender || "MALE") === "MALE");
-    const cloneFemales = kiriSession.clones.filter(c => (c.gender || "MALE") === "FEMALE");
-    let cmIdx = 0, cfIdx = 0;
+    // Check if any actor already has VoxCPM2 reference
+    const hasVoxRef = actors.some(a => a.voxcpm_reference_audio);
+    if (!hasVoxRef) {
+      toast.error("Upload reference audio first: open Voice Picker → VoxCPM2 → Upload reference audio (3-10s)", { duration: 5000 });
+      return;
+    }
+
+    // Use the first actor's reference for all actors
+    const refAudio = actors.find(a => a.voxcpm_reference_audio)?.voxcpm_reference_audio;
+    const refInstruction = actors.find(a => a.voxcpm_instruction)?.voxcpm_instruction || "";
+
     let assigned = 0;
     const updated = actors.map(actor => {
-      const isMale = (actor.gender || "").toLowerCase() === "male";
-      const pool = isMale ? cloneMales : cloneFemales;
-      const idx = isMale ? cmIdx : cfIdx;
-      if (idx >= pool.length) return actor; // no more clones of this gender
-      const c = pool[idx];
-      if (isMale) cmIdx++; else cfIdx++;
       assigned++;
       return {
         ...actor,
-        tts_provider: "kiri",
-        kiri_clone_id: c.id,
-        kiri_clone_jwt: kiriSession.jwt,
-        kiri_voice_display: c.name,
+        tts_provider: "voxcpm",
+        voxcpm_reference_audio: refAudio,
+        voxcpm_instruction: refInstruction,
+        voxcpm_cfg: 2.0,
+        kiri_clone_id: null,
+        kiri_clone_jwt: null,
         kiri_voice: null,
-        gemini_voice: null,
-        gcloud_voice: null,
       };
     });
-    if (assigned === 0) {
-      toast.error(`No gender-matching clones. You have ${cloneMales.length} male + ${cloneFemales.length} female clones.`);
-      return;
-    }
 
-    // CRITICAL: clear any cached per-segment audio (from previous Preview/Regenerate)
-    // so the backend actually re-synthesizes with the new Kiri clone voice instead of
-    // reusing the old Edge/Gemini-generated files.
-    // Only clear segments where the actor changed (so per-segment voice_override users
-    // don't lose their manually-cached audio).
     const changedActorIds = new Set(
       updated
-        .filter((a, i) => a.tts_provider !== actors[i].tts_provider || a.kiri_clone_id !== actors[i].kiri_clone_id)
+        .filter((a, i) => a.tts_provider !== actors[i].tts_provider || a.voxcpm_reference_audio !== actors[i].voxcpm_reference_audio)
         .map(a => a.id)
     );
     const clearedSegments = segments.map(s => (
@@ -444,20 +425,16 @@ const Editor = () => {
 
     setActors(updated);
     const savedOk = await savePatch({ actors: updated, segments: clearedSegments });
-    if (!savedOk) { toast.error("Couldn't save clone assignment — try again"); return; }
-    toast.success(`🎤 Assigned ${assigned} clone voice(s) → generating audio…`, { duration: 3000 });
+    if (!savedOk) { toast.error("Couldn't save — try again"); return; }
+    toast.success(`🎤 VoxCPM2 clone assigned to ${assigned} actors → generating audio…`, { duration: 3000 });
 
-    // Step 3: trigger audio generation
     await generateAudio();
 
-    // Step 4: after audio completes, auto-trigger video
-    // (generateAudio already waits for completion via its own polling)
     if (project?.file_type === "video") {
-      // small delay so audioUrl state has time to update
       await new Promise(res => setTimeout(res, 800));
       try {
         await generateVideo();
-        toast.success("🎬 Video ready with your voice clone!", { duration: 4000 });
+        toast.success("🎬 Video ready with VoxCPM2 clone voice!", { duration: 4000 });
       } catch (e) {
         toast.error(`Video step failed: ${e.message || "see console"}`);
       }
@@ -636,7 +613,7 @@ const Editor = () => {
     const gemFemales = geminiVoices.filter(v => v.gender === "FEMALE");
 
     if (cloneMales.length + cloneFemales.length + gemMales.length + gemFemales.length === 0) {
-      toast.error("No voices available. Connect KiriTTS or check Gemini setup.");
+      toast.error("No voices available. Check voice settings.");
       return;
     }
 
@@ -2269,10 +2246,10 @@ const Editor = () => {
                   }`}
                 >
                   <span>🎤</span>
-                  <span>Generate with My Clone</span>
+                  <span>Generate with Clone Voice</span>
                 </button>
                 <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
-                  Auto-assigns Kiri clone voices to actors → Audio → Video
+                  Upload ref audio in Voice Picker → VoxCPM2 → then click here
                 </p>
               </>
             )}
