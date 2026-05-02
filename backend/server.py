@@ -3299,6 +3299,12 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             audio_seg = normalize_tts_loudness(audio_seg)
             # Apply user's canvas speed (VoxCPM2 doesn't accept speed natively)
             audio_seg = apply_canvas_speed(audio_seg, seg_speed)
+            # Auto-extend segment to match clone voice duration (no word loss)
+            audio_ms = len(audio_seg)
+            if audio_ms > seg_duration_ms and seg_duration_ms > 0:
+                new_end = seg.get("start", 0) + (audio_ms / 1000.0)
+                segments[segment_idx]["end"] = round(new_end, 2)
+                logger.info(f"VoxCPM2 auto-extend segment {segment_idx} end to {new_end:.2f}s")
             used_provider = "voxcpm"
         except Exception as e:
             logger.warning(f"VoxCPM2 failed for segment {segment_idx}, will try Edge: {str(e)[:150]}")
@@ -3401,11 +3407,14 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     with open(audio_path, "wb") as f:
         f.write(buf.getvalue())
     
-    # Update segment with audio path
+    # Update segment with audio path + extended end time
     segments[segment_idx]["audio_path"] = audio_filename
+    update_fields = {f"segments.{segment_idx}.audio_path": audio_filename, "audio_mix_dirty": True, "updated_at": datetime.now(timezone.utc).isoformat()}
+    if used_provider == "voxcpm":
+        update_fields[f"segments.{segment_idx}.end"] = segments[segment_idx].get("end", 0)
     await db.projects.update_one(
         {"project_id": project_id},
-        {"$set": {f"segments.{segment_idx}.audio_path": audio_filename, "audio_mix_dirty": True, "updated_at": datetime.now(timezone.utc).isoformat()}}
+        {"$set": update_fields}
     )
 
     buf.seek(0)
@@ -3720,8 +3729,12 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     audio_seg = normalize_tts_loudness(audio_seg)
                     # Apply user's canvas speed (VoxCPM2 doesn't accept speed natively)
                     audio_seg = apply_canvas_speed(audio_seg, seg_speed)
-                    if seg_duration_ms > 0:
-                        audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
+                    # Auto-extend segment duration to match clone voice (no trim, no word loss)
+                    audio_ms = len(audio_seg)
+                    if audio_ms > seg_duration_ms and seg_duration_ms > 0:
+                        new_end = seg.get("start", 0) + (audio_ms / 1000.0)
+                        seg["end"] = round(new_end, 2)
+                        logger.info(f"VoxCPM2 auto-extend segment {seg.get('id','')} end to {new_end:.2f}s (audio {audio_ms}ms > seg {seg_duration_ms}ms)")
                     return (seg, audio_seg)
                 except Exception as e:
                     logger.warning(f"VoxCPM2 failed for {speaker}: {str(e)[:150]}, falling back to Edge TTS")
@@ -4011,7 +4024,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
         
         await db.projects.update_one(
             {"project_id": project_id},
-            {"$set": {"dubbed_audio_path": result["path"], "status": "audio_ready", "audio_mix_dirty": False, "updated_at": datetime.now(timezone.utc).isoformat()}}
+            {"$set": {"dubbed_audio_path": result["path"], "segments": segments, "status": "audio_ready", "audio_mix_dirty": False, "updated_at": datetime.now(timezone.utc).isoformat()}}
         )
         return await db.projects.find_one({"project_id": project_id}, {"_id": 0})
 
