@@ -3297,6 +3297,8 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             )
             audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
             audio_seg = normalize_tts_loudness(audio_seg)
+            # Apply user's canvas speed (VoxCPM2 doesn't accept speed natively)
+            audio_seg = apply_canvas_speed(audio_seg, seg_speed)
             used_provider = "voxcpm"
         except Exception as e:
             logger.warning(f"VoxCPM2 failed for segment {segment_idx}, will try Edge: {str(e)[:150]}")
@@ -3716,6 +3718,8 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     )
                     audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
                     audio_seg = normalize_tts_loudness(audio_seg)
+                    # Apply user's canvas speed (VoxCPM2 doesn't accept speed natively)
+                    audio_seg = apply_canvas_speed(audio_seg, seg_speed)
                     if seg_duration_ms > 0:
                         audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
                     return (seg, audio_seg)
