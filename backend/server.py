@@ -3229,10 +3229,12 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     # Infer provider robustly: explicit tts_provider wins, else presence of fields
     if actor:
         _p = actor.get("tts_provider")
-        if _p in ("gemini", "gcloud", "edge", "kiri"):
+        if _p in ("gemini", "gcloud", "edge", "kiri", "voxcpm"):
             provider = _p
         elif actor.get("kiri_voice"):
             provider = "kiri"
+        elif actor.get("voxcpm_instruction") is not None:
+            provider = "voxcpm"
         elif actor.get("gemini_voice"):
             provider = "gemini"
         elif actor.get("gcloud_voice"):
@@ -3276,6 +3278,28 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 used_provider = "kiri_standard"
             except Exception as e:
                 logger.warning(f"Kiri TTS failed for segment {segment_idx}, will try Gemini/Edge: {str(e)[:150]}")
+
+    # Try VoxCPM2 TTS
+    if audio_seg is None and provider == "voxcpm" and actor:
+        try:
+            vox_instruction = actor.get("voxcpm_instruction", "")
+            vox_ref = actor.get("voxcpm_reference_audio")
+            vox_ref_path = None
+            if vox_ref:
+                vox_ref_path = os.path.join(str(LOCAL_STORAGE_DIR), vox_ref) if not os.path.isabs(vox_ref) else vox_ref
+                if not os.path.exists(vox_ref_path):
+                    vox_ref_path = None
+            audio_bytes = await synthesize_voxcpm(
+                text=seg["translated"],
+                control_instruction=vox_instruction,
+                reference_audio_path=vox_ref_path,
+                cfg_value=float(actor.get("voxcpm_cfg", 2.0)),
+            )
+            audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
+            audio_seg = normalize_tts_loudness(audio_seg)
+            used_provider = "voxcpm"
+        except Exception as e:
+            logger.warning(f"VoxCPM2 failed for segment {segment_idx}, will try Edge: {str(e)[:150]}")
 
     # Try Gemini TTS
     if audio_seg is None and provider == "gemini" and GEMINI_TTS_API_KEY and actor and actor.get("gemini_voice"):
@@ -3558,10 +3582,12 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             # provider-specific fields. This fixes projects created before tts_provider
             # was always set (user picked Gemini voice but DB still had tts_provider=edge).
             explicit_provider = a.get("tts_provider")
-            if explicit_provider in ("kiri", "gemini", "gcloud", "edge"):
+            if explicit_provider in ("kiri", "gemini", "gcloud", "edge", "voxcpm"):
                 actor_provider_map[a["id"]] = explicit_provider
             elif a.get("kiri_voice"):
                 actor_provider_map[a["id"]] = "kiri"
+            elif a.get("voxcpm_instruction") is not None:
+                actor_provider_map[a["id"]] = "voxcpm"
             elif a.get("gemini_voice"):
                 actor_provider_map[a["id"]] = "gemini"
             elif a.get("gcloud_voice"):
@@ -3670,6 +3696,31 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             if attempt < 1:
                                 await asyncio.sleep(2)
                     logger.error("Kiri TTS failed, falling back to Edge TTS")
+
+            # VoxCPM2 TTS (Free, 30 languages, voice cloning)
+            if provider == "voxcpm":
+                actor_obj = next((a for a in actors if a.get("id") == speaker), {})
+                vox_instruction = actor_obj.get("voxcpm_instruction", "")
+                vox_ref = actor_obj.get("voxcpm_reference_audio")
+                vox_ref_path = None
+                if vox_ref:
+                    vox_ref_path = os.path.join(str(LOCAL_STORAGE_DIR), vox_ref) if not os.path.isabs(vox_ref) else vox_ref
+                    if not os.path.exists(vox_ref_path):
+                        vox_ref_path = None
+                try:
+                    audio_bytes = await synthesize_voxcpm(
+                        text=seg["translated"],
+                        control_instruction=vox_instruction,
+                        reference_audio_path=vox_ref_path,
+                        cfg_value=float(actor_obj.get("voxcpm_cfg", 2.0)),
+                    )
+                    audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
+                    audio_seg = normalize_tts_loudness(audio_seg)
+                    if seg_duration_ms > 0:
+                        audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
+                    return (seg, audio_seg)
+                except Exception as e:
+                    logger.warning(f"VoxCPM2 failed for {speaker}: {str(e)[:150]}, falling back to Edge TTS")
 
             # Google Cloud TTS
             if provider == "gcloud" and GOOGLE_CLOUD_TTS_API_KEY and (ov_gcloud_voice or speaker in actor_gcloud_voice_map):
@@ -4764,6 +4815,87 @@ async def synthesize_kiri_clone(text: str, voice_clone_id: int, jwt: str) -> byt
             logger.warning(last_err)
             await asyncio.sleep(2 + attempt * 2)
     raise HTTPException(status_code=502, detail=f"KiriTTS clone failed after 3 retries: {last_err}")
+
+
+
+# ── VoxCPM2 TTS (Free, Open Source, 30 Languages) ──
+
+async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_audio_path: str = None, cfg_value: float = 2.0) -> bytes:
+    """Generate speech using VoxCPM2 via HuggingFace Space API.
+    Free, no API key needed, supports 30 languages, voice cloning, emotion control.
+    Returns WAV bytes (48kHz)."""
+    from gradio_client import Client as GradioClient
+    
+    try:
+        client = GradioClient("openbmb/VoxCPM-Demo", verbose=False)
+        result = client.predict(
+            text_input=text,
+            control_instruction=control_instruction or "",
+            reference_wav_path_input=reference_audio_path,
+            use_prompt_text=False,
+            prompt_text_input="",
+            cfg_value_input=cfg_value,
+            do_normalize=False,
+            denoise=bool(reference_audio_path),
+            api_name="/generate"
+        )
+        if isinstance(result, str) and os.path.exists(result):
+            with open(result, "rb") as f:
+                audio_bytes = f.read()
+            try:
+                os.unlink(result)
+            except Exception:
+                pass
+            logger.info(f"VoxCPM2 generated {len(audio_bytes)} bytes for text: {text[:50]}...")
+            return audio_bytes
+        raise Exception(f"VoxCPM2 returned unexpected result: {result}")
+    except Exception as e:
+        logger.error(f"VoxCPM2 synthesis failed: {e}")
+        raise HTTPException(status_code=502, detail=f"VoxCPM2 failed: {str(e)[:200]}")
+
+
+class VoxCPMPreviewRequest(BaseModel):
+    text: str
+    control_instruction: str = ""
+    cfg_value: float = 2.0
+
+
+@api_router.post("/voxcpm-preview")
+async def preview_voxcpm(req: VoxCPMPreviewRequest, authorization: str = Header(None)):
+    """Preview VoxCPM2 TTS — free, 30 languages, emotion control."""
+    await get_current_user(authorization)
+    audio_bytes = await synthesize_voxcpm(
+        text=req.text,
+        control_instruction=req.control_instruction,
+        cfg_value=req.cfg_value,
+    )
+    is_wav = audio_bytes[:4] == b"RIFF"
+    return Response(content=audio_bytes, media_type="audio/wav" if is_wav else "audio/mpeg")
+
+
+@api_router.post("/voxcpm-clone-preview")
+async def preview_voxcpm_clone(text: str = Form(""), control_instruction: str = Form(""), cfg_value: float = Form(2.0), reference_audio: UploadFile = File(...), authorization: str = Header(None)):
+    """Preview VoxCPM2 voice cloning — upload reference audio + text."""
+    await get_current_user(authorization)
+    # Save reference audio to temp file
+    ref_path = os.path.join(tempfile.gettempdir(), f"voxcpm_ref_{uuid.uuid4().hex[:8]}.wav")
+    with open(ref_path, "wb") as f:
+        f.write(await reference_audio.read())
+    try:
+        audio_bytes = await synthesize_voxcpm(
+            text=text or "VoxCPM2 voice cloning test.",
+            control_instruction=control_instruction,
+            reference_audio_path=ref_path,
+            cfg_value=cfg_value,
+        )
+    finally:
+        try:
+            os.unlink(ref_path)
+        except Exception:
+            pass
+    is_wav = audio_bytes[:4] == b"RIFF"
+    return Response(content=audio_bytes, media_type="audio/wav" if is_wav else "audio/mpeg")
+
 
 
 class KiriLoginRequest(BaseModel):

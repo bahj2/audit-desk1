@@ -51,6 +51,7 @@ google-genai==1.71.0
 google-generativeai==0.8.6
 google-pasta==0.2.0
 googleapis-common-protos==1.74.0
+gradio_client==2.5.0
 grpcio==1.80.0
 grpcio-status==1.71.2
 h11==0.16.0
