@@ -4824,14 +4824,15 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
     """Generate speech using VoxCPM2 via HuggingFace Space API.
     Free, no API key needed, supports 30 languages, voice cloning, emotion control.
     Returns WAV bytes (48kHz)."""
-    from gradio_client import Client as GradioClient
+    from gradio_client import Client as GradioClient, handle_file
     
     try:
         client = GradioClient("openbmb/VoxCPM-Demo", verbose=False)
+        ref_input = handle_file(reference_audio_path) if reference_audio_path and os.path.exists(reference_audio_path) else None
         result = client.predict(
             text_input=text,
             control_instruction=control_instruction or "",
-            reference_wav_path_input=reference_audio_path,
+            reference_wav_path_input=ref_input,
             use_prompt_text=False,
             prompt_text_input="",
             cfg_value_input=cfg_value,
