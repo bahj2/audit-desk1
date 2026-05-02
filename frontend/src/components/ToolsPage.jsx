@@ -39,6 +39,7 @@ const TOOLS = [
   { id: "resize", name: "Resize Video", desc: "Change video dimensions", icon: ArrowsOut, color: "from-blue-500 to-indigo-600", tag: null },
   { id: "convert", name: "Convert", desc: "Change video/audio format", icon: ArrowsClockwise, color: "from-orange-500 to-red-600", tag: null },
   { id: "add-logo", name: "Add Logo", desc: "Overlay logo/watermark on video", icon: ImageIcon, color: "from-pink-500 to-rose-600", tag: null },
+  { id: "extract-voice", name: "Extract Voice", desc: "Remove background music, save voice as MP3", icon: MicrophoneStage, color: "from-teal-500 to-cyan-600", tag: "AI" },
 ];
 
 // Shared file drop zone
@@ -669,6 +670,37 @@ const AddLogoTool = ({ token, d }) => {
   );
 };
 
+// ---- Extract Voice Tool (Remove BG Music, Save Voice as MP3) ----
+const ExtractVoiceTool = ({ d, token }) => {
+  const [file, setFile] = useState(null);
+  const [processing, setProcessing] = useState(false);
+  const [result, setResult] = useState(null);
+  const handleProcess = async () => {
+    if (!file) return;
+    setProcessing(true); setResult(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await axios.post(`${API}/tools/extract-voice`, fd, {
+        headers: { Authorization: `Bearer ${token}` }, timeout: 600000
+      });
+      setResult(r.data.download_url);
+    } catch (e) {
+      alert(e.response?.data?.detail || "Extract voice failed");
+    } finally { setProcessing(false); }
+  };
+  return (
+    <div className="p-5 space-y-4">
+      <DropZone accept="video/*,audio/*" label="Drop video or audio file" icon={FileAudio} file={file} onFile={setFile} d={d} />
+      <p className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>
+        AI removes background music & sound effects. Keeps only human voice. Output: MP3
+      </p>
+      <ProcessBtn onClick={handleProcess} processing={processing} label="Extract Voice & Download MP3" color="from-teal-500 to-cyan-600" d={d} />
+      {result && <DownloadBtn url={result} label="Download Voice MP3" d={d} />}
+    </div>
+  );
+};
+
 const TOOL_COMPONENTS = {
   "voice-replace": VoiceReplaceTool,
   "subtitles": SubtitlesTool,
@@ -679,6 +711,7 @@ const TOOL_COMPONENTS = {
   "resize": ResizeTool,
   "convert": ConvertTool,
   "add-logo": AddLogoTool,
+  "extract-voice": ExtractVoiceTool,
 };
 
 const ToolsPage = () => {

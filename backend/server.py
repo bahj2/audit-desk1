@@ -5457,6 +5457,44 @@ async def tool_add_logo(video: UploadFile = File(...), logo: UploadFile = File(.
             raise HTTPException(status_code=500, detail=f"FFmpeg error: {r.stderr[:300]}")
     return {"download_url": f"/api/tools/download/{out_name}"}
 
+
+@api_router.post("/tools/extract-voice")
+async def tool_extract_voice(file: UploadFile = File(...), authorization: str = Header(None)):
+    """Extract voice only from video/audio — remove background music/sfx using Demucs AI. Output MP3."""
+    await get_current_user(authorization)
+    with tempfile.TemporaryDirectory() as tmp:
+        ext = file.filename.split(".")[-1].lower() if "." in file.filename else "mp4"
+        input_path = os.path.join(tmp, f"input.{ext}")
+        with open(input_path, "wb") as f:
+            f.write(await file.read())
+
+        # Extract audio as 44100Hz stereo WAV (Demucs requirement)
+        audio_44k = os.path.join(tmp, "audio_44k.wav")
+        cmd1 = ["ffmpeg", "-y", "-i", input_path, "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", audio_44k]
+        r1 = subprocess.run(cmd1, capture_output=True, text=True, timeout=120)
+        if r1.returncode != 0 or not os.path.exists(audio_44k):
+            raise HTTPException(status_code=500, detail="Failed to extract audio from file")
+
+        # Use Demucs to extract vocals
+        vocals_path = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: extract_vocals_for_transcription(audio_44k)
+        )
+
+        if not os.path.exists(vocals_path):
+            raise HTTPException(status_code=500, detail="Demucs vocal extraction failed")
+
+        # Convert to MP3
+        out_name = f"voice_{uuid.uuid4().hex[:8]}.mp3"
+        out_path = str(TOOLS_OUTPUT_DIR / out_name)
+        cmd2 = ["ffmpeg", "-y", "-i", vocals_path, "-codec:a", "libmp3lame", "-q:a", "2", out_path]
+        r2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=60)
+        if r2.returncode != 0:
+            raise HTTPException(status_code=500, detail=f"MP3 conversion failed: {r2.stderr[:200]}")
+
+    return {"download_url": f"/api/tools/download/{out_name}"}
+
+
+
 # ===== License System (for Desktop .exe) =====
 class LicenseCheckReq(BaseModel):
     license_key: str
