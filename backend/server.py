@@ -3283,6 +3283,13 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     if audio_seg is None and provider == "voxcpm" and actor:
         try:
             vox_instruction = actor.get("voxcpm_instruction", "")
+            if not vox_instruction:
+                gender = actor.get("gender", "female")
+                char_name = actor.get("character_name") or actor.get("label") or ""
+                age = actor.get("age_category") or "adult"
+                vox_instruction = f"A {age} {'male' if gender == 'male' else 'female'} voice"
+                if char_name and "Male" not in char_name and "Female" not in char_name:
+                    vox_instruction += f", character: {char_name}"
             vox_ref = actor.get("voxcpm_reference_audio")
             vox_ref_path = None
             if vox_ref:
@@ -3712,6 +3719,17 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             if provider == "voxcpm":
                 actor_obj = next((a for a in actors if a.get("id") == speaker), {})
                 vox_instruction = actor_obj.get("voxcpm_instruction", "")
+                # Auto-differentiate voices by gender/character when no custom instruction
+                if not vox_instruction:
+                    gender = actor_obj.get("gender", "female")
+                    char_name = actor_obj.get("character_name") or actor_obj.get("label") or ""
+                    age = actor_obj.get("age_category") or "adult"
+                    if gender == "male":
+                        vox_instruction = f"A {age} male voice"
+                    else:
+                        vox_instruction = f"A {age} female voice"
+                    if char_name and "Male" not in char_name and "Female" not in char_name:
+                        vox_instruction += f", character: {char_name}"
                 vox_ref = actor_obj.get("voxcpm_reference_audio")
                 vox_ref_path = None
                 if vox_ref:
