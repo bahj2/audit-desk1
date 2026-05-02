@@ -2055,6 +2055,20 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
     ext = file.filename.split(".")[-1] if "." in file.filename else "bin"
     path = f"{APP_NAME}/uploads/{user.user_id}/{project_id}/{uuid.uuid4().hex}.{ext}"
     result = put_object(path, data, file.content_type or "application/octet-stream")
+    # Ensure video has faststart for browser streaming (moov atom at beginning)
+    if file_type == "video":
+        try:
+            local_file = os.path.join(str(LOCAL_STORAGE_DIR), result["path"])
+            tmp_out = local_file + ".faststart.mp4"
+            r = subprocess.run(["ffmpeg", "-y", "-i", local_file, "-c", "copy", "-movflags", "+faststart", tmp_out],
+                              capture_output=True, text=True, timeout=60)
+            if r.returncode == 0 and os.path.exists(tmp_out):
+                os.replace(tmp_out, local_file)
+                logger.info("Applied faststart to uploaded video")
+            elif os.path.exists(tmp_out):
+                os.unlink(tmp_out)
+        except Exception as e:
+            logger.warning(f"faststart failed (non-critical): {e}")
     # Check video/audio duration limit (10 minutes)
     MAX_DURATION_SECONDS = 600  # 10 minutes
     local_path = result["path"]
