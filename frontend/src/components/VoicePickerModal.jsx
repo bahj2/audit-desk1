@@ -45,6 +45,9 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
   // VoxCPM2 state
   const [voxcpmExpanded, setVoxcpmExpanded] = useState(true);
   const [voxcpmInstruction, setVoxcpmInstruction] = useState("");
+  const [voxcpmRefFile, setVoxcpmRefFile] = useState(null);
+  const [voxcpmUploading, setVoxcpmUploading] = useState(false);
+  const voxcpmFileRef = useRef(null);
   // KiriTTS OAuth session (for voice clones). Stored in localStorage.
   const [kiriSession, setKiriSession] = useState(() => {
     try {
@@ -198,11 +201,23 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
           voice_name: voiceName,
         }, { responseType: "blob", timeout: 20000 });
       } else if (provider === "voxcpm") {
-        r = await axios.post(`${API}/voxcpm-preview`, {
-          text: "សួស្តី! នេះជាសំឡេង VoxCPM សាកល្បង។",
-          control_instruction: voiceName,
-          cfg_value: 2.0,
-        }, { headers: { Authorization: `Bearer ${token}` }, responseType: "blob", timeout: 60000 });
+        const formData = new FormData();
+        formData.append("text", "សួស្តី! នេះជាសំឡេង VoxCPM clone សាកល្បង។");
+        formData.append("control_instruction", voiceName || "");
+        formData.append("cfg_value", "2.0");
+        if (voxcpmRefFile) {
+          formData.append("reference_audio", voxcpmRefFile);
+          r = await axios.post(`${API}/voxcpm-clone-preview`, formData, {
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "multipart/form-data" },
+            responseType: "blob", timeout: 60000
+          });
+        } else {
+          r = await axios.post(`${API}/voxcpm-preview`, {
+            text: "សួស្តី! នេះជាសំឡេង VoxCPM សាកល្បង។",
+            control_instruction: voiceName,
+            cfg_value: 2.0,
+          }, { headers: { Authorization: `Bearer ${token}` }, responseType: "blob", timeout: 60000 });
+        }
       } else {
         r = await axios.post(`${API}/edge-tts-preview`, {
           text: "Hello, this is a voice preview test.",
@@ -453,17 +468,53 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                   </button>
                   {voxcpmExpanded && (
                     <div className={`px-3 py-2 space-y-2 border rounded-b-sm ${d ? 'bg-zinc-900/50 border-zinc-800' : 'bg-white border-black/10'}`}>
-                      <p className={`text-[10px] ${d ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                        Describe the voice you want (gender, age, emotion, pace). VoxCPM2 creates it from your description.
-                      </p>
+                      {/* Voice Clone Upload */}
+                      <div className={`rounded-sm border-2 border-dashed p-2 text-center cursor-pointer transition-colors ${
+                        voxcpmRefFile
+                          ? (d ? 'border-teal-500 bg-teal-900/20' : 'border-teal-400 bg-teal-50')
+                          : (d ? 'border-zinc-700 hover:border-teal-600' : 'border-zinc-300 hover:border-teal-400')
+                      }`}
+                        onClick={() => voxcpmFileRef.current?.click()}
+                        data-testid="voxcpm-upload-ref"
+                      >
+                        <input
+                          ref={voxcpmFileRef}
+                          type="file"
+                          accept="audio/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            if (e.target.files?.[0]) setVoxcpmRefFile(e.target.files[0]);
+                          }}
+                        />
+                        {voxcpmRefFile ? (
+                          <div className="flex items-center justify-center gap-2">
+                            <SpeakerHigh className={`w-4 h-4 ${d ? 'text-teal-400' : 'text-teal-600'}`} weight="fill" />
+                            <span className={`text-[11px] font-bold ${d ? 'text-teal-300' : 'text-teal-700'}`}>
+                              {voxcpmRefFile.name.slice(0, 30)}
+                            </span>
+                            <button onClick={(e) => { e.stopPropagation(); setVoxcpmRefFile(null); }}
+                              className={`text-[10px] px-1.5 py-0.5 rounded ${d ? 'bg-zinc-800 text-zinc-400 hover:text-white' : 'bg-zinc-200 text-zinc-600 hover:text-zinc-900'}`}>
+                              x
+                            </button>
+                          </div>
+                        ) : (
+                          <p className={`text-[11px] ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                            Upload reference audio (3-10s) for voice cloning — or skip for voice design
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Voice Instruction */}
                       <input
                         type="text"
-                        placeholder='e.g. "A mature male voice with royal authority" or "Young cheerful female"'
+                        placeholder={voxcpmRefFile ? 'Style control (optional): "cheerful", "slow and deep"' : 'Voice description: "A mature male voice with royal authority"'}
                         value={voxcpmInstruction}
                         onChange={(e) => setVoxcpmInstruction(e.target.value)}
                         data-testid="voxcpm-instruction-input"
                         className={`w-full text-[11px] px-2 py-1.5 rounded-sm border ${d ? 'bg-zinc-900 border-zinc-700 text-zinc-100 placeholder:text-zinc-600' : 'bg-white border-black/20 text-zinc-900 placeholder:text-zinc-400'} focus:outline-none focus:ring-1 focus:ring-teal-500/50`}
                       />
+
+                      {/* Action buttons */}
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           data-testid="voxcpm-preview-btn"
@@ -471,45 +522,72 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                           disabled={previewLoading}
                           className={`text-[11px] font-bold px-2 py-1.5 rounded-sm flex items-center justify-center gap-1 ${d ? 'bg-teal-500/20 text-teal-300 hover:bg-teal-500/30 disabled:opacity-40' : 'bg-teal-50 text-teal-700 hover:bg-teal-100 disabled:opacity-40'}`}
                         >
-                          <Play weight="fill" className="w-3 h-3" /> Preview
+                          <Play weight="fill" className="w-3 h-3" /> {voxcpmRefFile ? 'Preview Clone' : 'Preview Voice'}
                         </button>
                         <button
                           data-testid="voxcpm-select-btn"
-                          onClick={() => onSelect({
-                            provider: "voxcpm",
-                            voiceId: "voxcpm",
-                            voiceName: `VoxCPM2${voxcpmInstruction ? ` (${voxcpmInstruction.slice(0, 30)})` : ''}`,
-                            gender: actorGender || "female",
-                            voxcpm_instruction: voxcpmInstruction || "",
-                            voxcpm_cfg: 2.0,
-                          })}
-                          className={`text-[11px] font-bold px-2 py-1.5 rounded-sm ${d ? 'bg-teal-600 text-white hover:bg-teal-500' : 'bg-teal-600 text-white hover:bg-teal-700'}`}
+                          onClick={async () => {
+                            let refPath = null;
+                            // Upload reference audio to server if provided
+                            if (voxcpmRefFile) {
+                              setVoxcpmUploading(true);
+                              try {
+                                const fd = new FormData();
+                                fd.append("file", voxcpmRefFile);
+                                const ur = await axios.post(`${API}/upload-voxcpm-reference`, fd, {
+                                  headers: { Authorization: `Bearer ${token}`, "Content-Type": "multipart/form-data" },
+                                  timeout: 30000
+                                });
+                                refPath = ur.data?.path || null;
+                              } catch (e) { console.warn("Ref upload failed:", e); }
+                              setVoxcpmUploading(false);
+                            }
+                            onSelect({
+                              provider: "voxcpm",
+                              voiceId: "voxcpm",
+                              voiceName: voxcpmRefFile
+                                ? `VoxCPM2 Clone (${voxcpmRefFile.name.slice(0, 20)})`
+                                : `VoxCPM2${voxcpmInstruction ? ` (${voxcpmInstruction.slice(0, 25)})` : ''}`,
+                              gender: actorGender || "female",
+                              voxcpm_instruction: voxcpmInstruction || "",
+                              voxcpm_cfg: 2.0,
+                              voxcpm_reference_audio: refPath,
+                            });
+                          }}
+                          disabled={voxcpmUploading}
+                          className={`text-[11px] font-bold px-2 py-1.5 rounded-sm ${
+                            voxcpmUploading ? 'opacity-50 cursor-wait' : ''
+                          } ${d ? 'bg-teal-600 text-white hover:bg-teal-500' : 'bg-teal-600 text-white hover:bg-teal-700'}`}
                         >
-                          Use VoxCPM2
+                          {voxcpmUploading ? 'Uploading...' : voxcpmRefFile ? 'Use Clone Voice' : 'Use VoxCPM2'}
                         </button>
                       </div>
-                      <div className="grid grid-cols-3 gap-1">
-                        {[
-                          { label: "Royal Male", instruction: "A mature royal male voice, authoritative and commanding" },
-                          { label: "Young Female", instruction: "A young sweet female voice, cheerful and energetic" },
-                          { label: "Elder Male", instruction: "An elderly wise male voice, slow and deep" },
-                          { label: "Gentle Female", instruction: "A gentle female voice, soft and warm" },
-                          { label: "Angry Male", instruction: "An angry aggressive male voice, loud and intense" },
-                          { label: "Sad Female", instruction: "A sad melancholic female voice, quiet and sorrowful" },
-                        ].map(preset => (
-                          <button
-                            key={preset.label}
-                            onClick={() => setVoxcpmInstruction(preset.instruction)}
-                            className={`text-[9px] font-bold px-1.5 py-1 rounded-sm truncate ${
-                              voxcpmInstruction === preset.instruction
-                                ? (d ? 'bg-teal-600 text-white' : 'bg-teal-600 text-white')
-                                : (d ? 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700' : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200')
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                      </div>
+
+                      {/* Presets */}
+                      {!voxcpmRefFile && (
+                        <div className="grid grid-cols-3 gap-1">
+                          {[
+                            { label: "Royal Male", instruction: "A mature royal male voice, authoritative and commanding" },
+                            { label: "Young Female", instruction: "A young sweet female voice, cheerful and energetic" },
+                            { label: "Elder Male", instruction: "An elderly wise male voice, slow and deep" },
+                            { label: "Gentle Female", instruction: "A gentle female voice, soft and warm" },
+                            { label: "Angry Male", instruction: "An angry aggressive male voice, loud and intense" },
+                            { label: "Sad Female", instruction: "A sad melancholic female voice, quiet and sorrowful" },
+                          ].map(preset => (
+                            <button
+                              key={preset.label}
+                              onClick={() => setVoxcpmInstruction(preset.instruction)}
+                              className={`text-[9px] font-bold px-1.5 py-1 rounded-sm truncate ${
+                                voxcpmInstruction === preset.instruction
+                                  ? (d ? 'bg-teal-600 text-white' : 'bg-teal-600 text-white')
+                                  : (d ? 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700' : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200')
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

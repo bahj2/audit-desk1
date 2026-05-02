@@ -4897,6 +4897,18 @@ async def preview_voxcpm_clone(text: str = Form(""), control_instruction: str = 
     return Response(content=audio_bytes, media_type="audio/wav" if is_wav else "audio/mpeg")
 
 
+@api_router.post("/upload-voxcpm-reference")
+async def upload_voxcpm_reference(file: UploadFile = File(...), authorization: str = Header(None)):
+    """Upload a reference audio file for VoxCPM2 voice cloning. Stored persistently per actor."""
+    user = await get_current_user(authorization)
+    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "wav"
+    ref_path = f"{APP_NAME}/voxcpm_refs/{user.user_id}/{uuid.uuid4().hex[:12]}.{ext}"
+    data = await file.read()
+    put_object(ref_path, data, f"audio/{ext}")
+    return {"path": ref_path, "size": len(data)}
+
+
+
 
 class KiriLoginRequest(BaseModel):
     email: str
