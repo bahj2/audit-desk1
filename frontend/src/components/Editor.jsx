@@ -1074,6 +1074,11 @@ const Editor = () => {
         }
         override.display = voiceData.voiceName;
       }
+      if (voiceData.provider === "voxcpm") {
+        override.voxcpm_instruction = voiceData.voxcpm_instruction || "";
+        override.voxcpm_cfg = voiceData.voxcpm_cfg || 2.0;
+        override.display = voiceData.voiceName;
+      }
       const updated = segments.map((s, i) => i === idx ? { ...s, voice_override: override, audio_path: null } : s);
       setSegments(updated);
       await savePatch({ segments: updated });
@@ -1100,10 +1105,13 @@ const Editor = () => {
       toastMsg = `Gemini Voice: ${voiceData.voiceName}`;
     } else if (voiceData.provider === "kiri") {
       const patch = voiceData.kiri_clone_id
-        ? { tts_provider: "kiri", kiri_voice: null, kiri_voice_display: voiceData.voiceName, kiri_clone_id: voiceData.kiri_clone_id, kiri_clone_jwt: voiceData.kiri_clone_jwt, gemini_voice: null, gcloud_voice: null, gcloud_language: null }
-        : { tts_provider: "kiri", kiri_voice: voiceData.voiceId, kiri_voice_display: voiceData.voiceName, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null };
+        ? { tts_provider: "kiri", kiri_voice: null, kiri_voice_display: voiceData.voiceName, kiri_clone_id: voiceData.kiri_clone_id, kiri_clone_jwt: voiceData.kiri_clone_jwt, gemini_voice: null, gcloud_voice: null, gcloud_language: null, voxcpm_instruction: null }
+        : { tts_provider: "kiri", kiri_voice: voiceData.voiceId, kiri_voice_display: voiceData.voiceName, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null, voxcpm_instruction: null };
       updated = actors.map(a => a.id === actorId ? { ...a, ...patch } : a);
       toastMsg = `${voiceData.kiri_clone_id ? "Kiri Clone" : "Kiri Voice"}: ${voiceData.voiceName}`;
+    } else if (voiceData.provider === "voxcpm") {
+      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "voxcpm", voxcpm_instruction: voiceData.voxcpm_instruction || "", voxcpm_cfg: voiceData.voxcpm_cfg || 2.0, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
+      toastMsg = `VoxCPM2: ${voiceData.voiceName}`;
     }
     if (!updated) return;
 

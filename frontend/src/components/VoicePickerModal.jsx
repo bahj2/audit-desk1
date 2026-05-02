@@ -42,6 +42,9 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
   const [kiriVoices, setKiriVoices] = useState([]);
   const [kiriEnabled, setKiriEnabled] = useState(false);
   const [kiriExpanded, setKiriExpanded] = useState(true);
+  // VoxCPM2 state
+  const [voxcpmExpanded, setVoxcpmExpanded] = useState(true);
+  const [voxcpmInstruction, setVoxcpmInstruction] = useState("");
   // KiriTTS OAuth session (for voice clones). Stored in localStorage.
   const [kiriSession, setKiriSession] = useState(() => {
     try {
@@ -194,6 +197,12 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
           text: "សួស្តី! នេះជាសំឡេងសាកល្បង។",
           voice_name: voiceName,
         }, { responseType: "blob", timeout: 20000 });
+      } else if (provider === "voxcpm") {
+        r = await axios.post(`${API}/voxcpm-preview`, {
+          text: "សួស្តី! នេះជាសំឡេង VoxCPM សាកល្បង។",
+          control_instruction: voiceName,
+          cfg_value: 2.0,
+        }, { headers: { Authorization: `Bearer ${token}` }, responseType: "blob", timeout: 60000 });
       } else {
         r = await axios.post(`${API}/edge-tts-preview`, {
           text: "Hello, this is a voice preview test.",
@@ -419,6 +428,92 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                 )}
 
                 {/* Kiri TTS voices — Khmer-native (best Khmer quality) */}
+                {/* VoxCPM2 — Free, 30 languages, voice design + cloning */}
+                <div>
+                  <button
+                    data-testid="lang-toggle-voxcpm"
+                    onClick={() => setVoxcpmExpanded(e => !e)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-sm transition-colors ${
+                      d ? 'hover:bg-zinc-800' : 'hover:bg-zinc-50'
+                    } ${voxcpmExpanded ? (d ? 'bg-zinc-800' : 'bg-zinc-50') : ''}`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <SpeakerHigh className={`w-3.5 h-3.5 ${d ? 'text-teal-400' : 'text-teal-600'}`} weight="fill" />
+                      <span className={`text-xs font-bold uppercase tracking-wider ${d ? 'text-teal-300' : 'text-teal-700'}`}>
+                        VoxCPM2
+                      </span>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded ${d ? 'bg-teal-900/40 text-teal-400' : 'bg-teal-50 text-teal-700'}`}>
+                        FREE
+                      </span>
+                      <span className={`text-[9px] font-semibold uppercase tracking-wider ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                        30 languages · voice design · cloning
+                      </span>
+                    </div>
+                    <CaretDown className={`w-3.5 h-3.5 transition-transform ${voxcpmExpanded ? 'rotate-180' : ''} ${d ? 'text-zinc-500' : 'text-zinc-400'}`} />
+                  </button>
+                  {voxcpmExpanded && (
+                    <div className={`px-3 py-2 space-y-2 border rounded-b-sm ${d ? 'bg-zinc-900/50 border-zinc-800' : 'bg-white border-black/10'}`}>
+                      <p className={`text-[10px] ${d ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                        Describe the voice you want (gender, age, emotion, pace). VoxCPM2 creates it from your description.
+                      </p>
+                      <input
+                        type="text"
+                        placeholder='e.g. "A mature male voice with royal authority" or "Young cheerful female"'
+                        value={voxcpmInstruction}
+                        onChange={(e) => setVoxcpmInstruction(e.target.value)}
+                        data-testid="voxcpm-instruction-input"
+                        className={`w-full text-[11px] px-2 py-1.5 rounded-sm border ${d ? 'bg-zinc-900 border-zinc-700 text-zinc-100 placeholder:text-zinc-600' : 'bg-white border-black/20 text-zinc-900 placeholder:text-zinc-400'} focus:outline-none focus:ring-1 focus:ring-teal-500/50`}
+                      />
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          data-testid="voxcpm-preview-btn"
+                          onClick={() => previewVoice(voxcpmInstruction || "A natural speaking voice", "voxcpm")}
+                          disabled={previewLoading}
+                          className={`text-[11px] font-bold px-2 py-1.5 rounded-sm flex items-center justify-center gap-1 ${d ? 'bg-teal-500/20 text-teal-300 hover:bg-teal-500/30 disabled:opacity-40' : 'bg-teal-50 text-teal-700 hover:bg-teal-100 disabled:opacity-40'}`}
+                        >
+                          <Play weight="fill" className="w-3 h-3" /> Preview
+                        </button>
+                        <button
+                          data-testid="voxcpm-select-btn"
+                          onClick={() => onSelect({
+                            provider: "voxcpm",
+                            voiceId: "voxcpm",
+                            voiceName: `VoxCPM2${voxcpmInstruction ? ` (${voxcpmInstruction.slice(0, 30)})` : ''}`,
+                            gender: actorGender || "female",
+                            voxcpm_instruction: voxcpmInstruction || "",
+                            voxcpm_cfg: 2.0,
+                          })}
+                          className={`text-[11px] font-bold px-2 py-1.5 rounded-sm ${d ? 'bg-teal-600 text-white hover:bg-teal-500' : 'bg-teal-600 text-white hover:bg-teal-700'}`}
+                        >
+                          Use VoxCPM2
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {[
+                          { label: "Royal Male", instruction: "A mature royal male voice, authoritative and commanding" },
+                          { label: "Young Female", instruction: "A young sweet female voice, cheerful and energetic" },
+                          { label: "Elder Male", instruction: "An elderly wise male voice, slow and deep" },
+                          { label: "Gentle Female", instruction: "A gentle female voice, soft and warm" },
+                          { label: "Angry Male", instruction: "An angry aggressive male voice, loud and intense" },
+                          { label: "Sad Female", instruction: "A sad melancholic female voice, quiet and sorrowful" },
+                        ].map(preset => (
+                          <button
+                            key={preset.label}
+                            onClick={() => setVoxcpmInstruction(preset.instruction)}
+                            className={`text-[9px] font-bold px-1.5 py-1 rounded-sm truncate ${
+                              voxcpmInstruction === preset.instruction
+                                ? (d ? 'bg-teal-600 text-white' : 'bg-teal-600 text-white')
+                                : (d ? 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700' : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200')
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {kiriVoices.length > 0 && (
                   (() => {
                     const kiriFiltered = searchLower
