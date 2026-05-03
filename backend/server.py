@@ -4872,36 +4872,40 @@ async def synthesize_kiri_clone(text: str, voice_clone_id: int, jwt: str) -> byt
 async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_audio_path: str = None, cfg_value: float = 2.0) -> bytes:
     """Generate speech using VoxCPM2 via HuggingFace Space API.
     Free, no API key needed, supports 30 languages, voice cloning, emotion control.
-    Returns WAV bytes (48kHz)."""
+    Returns WAV bytes (48kHz). Retries up to 3 times on transient failures."""
     from gradio_client import Client as GradioClient, handle_file
     
-    try:
-        client = GradioClient("openbmb/VoxCPM-Demo", verbose=False)
-        ref_input = handle_file(reference_audio_path) if reference_audio_path and os.path.exists(reference_audio_path) else None
-        result = client.predict(
-            text_input=text,
-            control_instruction=control_instruction or "",
-            reference_wav_path_input=ref_input,
-            use_prompt_text=False,
-            prompt_text_input="",
-            cfg_value_input=cfg_value,
-            do_normalize=False,
-            denoise=bool(reference_audio_path),
-            api_name="/generate"
-        )
-        if isinstance(result, str) and os.path.exists(result):
-            with open(result, "rb") as f:
-                audio_bytes = f.read()
-            try:
-                os.unlink(result)
-            except Exception:
-                pass
-            logger.info(f"VoxCPM2 generated {len(audio_bytes)} bytes for text: {text[:50]}...")
-            return audio_bytes
-        raise Exception(f"VoxCPM2 returned unexpected result: {result}")
-    except Exception as e:
-        logger.error(f"VoxCPM2 synthesis failed: {e}")
-        raise HTTPException(status_code=502, detail=f"VoxCPM2 failed: {str(e)[:200]}")
+    ref_input = handle_file(reference_audio_path) if reference_audio_path and os.path.exists(reference_audio_path) else None
+    
+    for attempt in range(3):
+        try:
+            client = GradioClient("openbmb/VoxCPM-Demo", verbose=False)
+            result = client.predict(
+                text_input=text,
+                control_instruction=control_instruction or "",
+                reference_wav_path_input=ref_input,
+                use_prompt_text=False,
+                prompt_text_input="",
+                cfg_value_input=cfg_value,
+                do_normalize=False,
+                denoise=bool(reference_audio_path),
+                api_name="/generate"
+            )
+            if isinstance(result, str) and os.path.exists(result):
+                with open(result, "rb") as f:
+                    audio_bytes = f.read()
+                try:
+                    os.unlink(result)
+                except Exception:
+                    pass
+                logger.info(f"VoxCPM2 generated {len(audio_bytes)} bytes for text: {text[:50]}...")
+                return audio_bytes
+            raise Exception(f"VoxCPM2 returned unexpected result: {result}")
+        except Exception as e:
+            logger.warning(f"VoxCPM2 attempt {attempt+1}/3 failed: {str(e)[:100]}")
+            if attempt < 2:
+                await asyncio.sleep(3 + attempt * 5)
+    raise HTTPException(status_code=502, detail="VoxCPM2 failed after 3 retries. HuggingFace Space may be down.")
 
 
 class VoxCPMPreviewRequest(BaseModel):
