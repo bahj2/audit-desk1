@@ -156,6 +156,7 @@ ruamel.yaml==0.18.17
 ruamel.yaml.clib==0.2.15
 s3transfer==0.16.0
 s5cmd==0.2.0
+safetensors==0.7.0
 scikit-learn==1.8.0
 scipy==1.17.1
 semantic-version==2.10.0
