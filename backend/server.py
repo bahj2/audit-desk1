@@ -36,6 +36,7 @@ CAMB_API_KEY = os.environ.get('CAMB_API_KEY')
 GOOGLE_CLOUD_TTS_API_KEY = os.environ.get('GOOGLE_CLOUD_TTS_API_KEY')
 GEMINI_TTS_API_KEY = os.environ.get('GEMINI_TTS_API_KEY')
 KIRI_TTS_API_KEY = os.environ.get('KIRI_TTS_API_KEY')
+VOXCPM_SERVER_URL = os.environ.get('VOXCPM_SERVER_URL', '')  # Self-hosted VoxCPM2 GPU server
 
 GOOGLE_TTS_SYNTHESIZE_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
 GOOGLE_TTS_VOICES_URL = "https://texttospeech.googleapis.com/v1/voices"
@@ -4870,13 +4871,34 @@ async def synthesize_kiri_clone(text: str, voice_clone_id: int, jwt: str) -> byt
 # ── VoxCPM2 TTS (Free, Open Source, 30 Languages) ──
 
 async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_audio_path: str = None, cfg_value: float = 2.0) -> bytes:
-    """Generate speech using VoxCPM2 via HuggingFace Space API.
-    Free, no API key needed, supports 30 languages, voice cloning, emotion control.
-    Returns WAV bytes (48kHz). Retries up to 3 times on transient failures."""
+    """Generate speech using VoxCPM2.
+    Priority: 1) Self-hosted GPU server (VOXCPM_SERVER_URL) 2) HuggingFace Space API.
+    Returns WAV bytes (48kHz)."""
+    import httpx
+
+    # ── Method 1: Self-hosted GPU server (fast, reliable) ──
+    if VOXCPM_SERVER_URL:
+        for attempt in range(2):
+            try:
+                async with httpx.AsyncClient(timeout=120.0) as client:
+                    form_data = {"text": text, "control_instruction": control_instruction or "", "cfg_value": str(cfg_value)}
+                    files = {}
+                    if reference_audio_path and os.path.exists(reference_audio_path):
+                        files["reference_audio"] = ("ref.wav", open(reference_audio_path, "rb"), "audio/wav")
+                    r = await client.post(f"{VOXCPM_SERVER_URL}/generate", data=form_data, files=files if files else None)
+                    if r.status_code == 200:
+                        logger.info(f"VoxCPM2 (self-hosted) generated {len(r.content)} bytes for: {text[:50]}...")
+                        return r.content
+                    logger.warning(f"VoxCPM2 server returned {r.status_code}: {r.text[:100]}")
+            except Exception as e:
+                logger.warning(f"VoxCPM2 server attempt {attempt+1}/2 failed: {str(e)[:100]}")
+                if attempt < 1:
+                    await asyncio.sleep(2)
+
+    # ── Method 2: HuggingFace Space API (free, but unstable) ──
     from gradio_client import Client as GradioClient, handle_file
-    
     ref_input = handle_file(reference_audio_path) if reference_audio_path and os.path.exists(reference_audio_path) else None
-    
+
     for attempt in range(3):
         try:
             client = GradioClient("openbmb/VoxCPM-Demo", verbose=False)
@@ -4898,14 +4920,14 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
                     os.unlink(result)
                 except Exception:
                     pass
-                logger.info(f"VoxCPM2 generated {len(audio_bytes)} bytes for text: {text[:50]}...")
+                logger.info(f"VoxCPM2 (HF Space) generated {len(audio_bytes)} bytes for: {text[:50]}...")
                 return audio_bytes
             raise Exception(f"VoxCPM2 returned unexpected result: {result}")
         except Exception as e:
-            logger.warning(f"VoxCPM2 attempt {attempt+1}/3 failed: {str(e)[:100]}")
+            logger.warning(f"VoxCPM2 HF attempt {attempt+1}/3 failed: {str(e)[:100]}")
             if attempt < 2:
                 await asyncio.sleep(3 + attempt * 5)
-    raise HTTPException(status_code=502, detail="VoxCPM2 failed after 3 retries. HuggingFace Space may be down.")
+    raise HTTPException(status_code=502, detail="VoxCPM2 failed. Self-hosted server and HuggingFace both unavailable.")
 
 
 class VoxCPMPreviewRequest(BaseModel):
