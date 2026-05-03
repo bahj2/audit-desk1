@@ -209,14 +209,14 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
           formData.append("reference_audio", voxcpmRefFile);
           r = await axios.post(`${API}/voxcpm-clone-preview`, formData, {
             headers: { Authorization: `Bearer ${token}`, "Content-Type": "multipart/form-data" },
-            responseType: "blob", timeout: 60000
+            responseType: "blob", timeout: 120000
           });
         } else {
           r = await axios.post(`${API}/voxcpm-preview`, {
             text: "សួស្តី! នេះជាសំឡេង VoxCPM សាកល្បង។",
             control_instruction: voiceName,
             cfg_value: 2.0,
-          }, { headers: { Authorization: `Bearer ${token}` }, responseType: "blob", timeout: 60000 });
+          }, { headers: { Authorization: `Bearer ${token}` }, responseType: "blob", timeout: 120000 });
         }
       } else {
         r = await axios.post(`${API}/edge-tts-preview`, {
@@ -231,9 +231,12 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
       setPreviewLoading(null);
       audio.onended = () => { setPlayingVoice(null); URL.revokeObjectURL(url); };
       audio.play();
-    } catch {
+    } catch (err) {
       setPreviewLoading(null);
       setPlayingVoice(null);
+      if (provider === "voxcpm") {
+        alert("VoxCPM2 preview timeout — HuggingFace Space may be busy. Try again.");
+      }
     }
   };
 
@@ -414,7 +417,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                           disabled={previewLoading}
                           className={`text-[11px] font-bold px-2 py-1.5 rounded-sm flex items-center justify-center gap-1 ${d ? 'bg-teal-500/20 text-teal-300 hover:bg-teal-500/30 disabled:opacity-40' : 'bg-teal-50 text-teal-700 hover:bg-teal-100 disabled:opacity-40'}`}
                         >
-                          <Play weight="fill" className="w-3 h-3" /> {voxcpmRefFile ? 'Preview Clone' : 'Preview Voice'}
+                          <Play weight="fill" className="w-3 h-3" /> {previewLoading ? 'Loading...' : voxcpmRefFile ? 'Preview Clone' : 'Preview Voice'}
                         </button>
                         <button
                           data-testid="voxcpm-select-btn"
