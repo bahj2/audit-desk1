@@ -2251,6 +2251,28 @@ const Editor = () => {
                 <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
                   Upload ref audio in Voice Picker → VoxCPM2 → then click here
                 </p>
+
+                {/* One-click Combine: cached clone voices + background music + video */}
+                <button
+                  onClick={async () => {
+                    await generateAudio(false);
+                    if (project?.file_type === 'video') {
+                      await new Promise(res => setTimeout(res, 800));
+                      try { await generateVideo(); } catch {}
+                    }
+                  }}
+                  disabled={!!processingMsg}
+                  data-testid="combine-export-btn"
+                  className={`w-full py-2.5 border text-xs font-bold rounded-sm transition-all disabled:opacity-40 flex items-center justify-center gap-1.5 ${
+                    d ? 'bg-amber-500/10 border-amber-500/50 text-amber-300 hover:bg-amber-500/20'
+                      : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+                  }`}
+                >
+                  Combine Clone + BG Music + Video
+                </button>
+                <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
+                  1 click = mix all cached voices + background music → export video
+                </p>
               </>
             )}
 
