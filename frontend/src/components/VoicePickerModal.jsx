@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { X, Play, Stop, MagnifyingGlass, SpeakerHigh, GenderMale, GenderFemale, Globe, CaretDown } from "@phosphor-icons/react";
 import axios from "axios";
+import { toast } from "sonner";
 import { API } from "./constants";
 
 // Fallback hardcoded voices (used if API fails)
@@ -235,8 +236,57 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
       setPreviewLoading(null);
       setPlayingVoice(null);
       if (provider === "voxcpm") {
-        alert("VoxCPM2 preview timeout — HuggingFace Space may be busy. Try again.");
+        // Per user policy: VoxCPM clone must NOT fall back to Edge TTS.
+        // If the user uploaded a reference audio, play THAT directly so they at
+        // least hear the voice they uploaded — same behavior as segment fallback.
+        if (voxcpmRefFile) {
+          try {
+            const url = URL.createObjectURL(voxcpmRefFile);
+            const audio = new Audio(url);
+            audioRef.current = audio;
+            setPlayingVoice(voiceName);
+            audio.onended = () => { setPlayingVoice(null); URL.revokeObjectURL(url); };
+            audio.play();
+            // Surface the real reason so the user knows it's not a fresh clone
+            const detail = await readErrorDetail(err);
+            toast.warning(`VoxCPM clone unavailable — playing your uploaded reference audio. ${detail}`, { duration: 5000 });
+            return;
+          } catch (refErr) {
+            // fall through to error toast below
+          }
+        }
+        // No reference uploaded → show the real backend error so the user can act
+        const detail = await readErrorDetail(err);
+        toast.error(`VoxCPM2 preview failed. ${detail}`, { duration: 7000 });
       }
+    }
+  };
+
+  // Extract a human-readable error message from an axios blob/JSON error response.
+  const readErrorDetail = async (err) => {
+    try {
+      const resp = err?.response;
+      if (!resp) return err?.message || "Network error.";
+      if (resp.status === 429) {
+        // ZeroGPU quota exhausted — give actionable message
+        let raw = "";
+        if (resp.data instanceof Blob) {
+          try { raw = await resp.data.text(); } catch { raw = ""; }
+          try { raw = JSON.parse(raw)?.detail || raw; } catch { /* keep raw */ }
+        } else if (resp.data?.detail) {
+          raw = resp.data.detail;
+        }
+        return raw || "HuggingFace ZeroGPU daily quota exhausted. Retry in ~24h or add credits at huggingface.co/settings/billing.";
+      }
+      if (resp.data instanceof Blob) {
+        let txt = "";
+        try { txt = await resp.data.text(); } catch { txt = ""; }
+        try { txt = JSON.parse(txt)?.detail || txt; } catch { /* keep txt */ }
+        return txt || `HTTP ${resp.status}`;
+      }
+      return resp.data?.detail || `HTTP ${resp.status}`;
+    } catch {
+      return "Unknown error.";
     }
   };
 
