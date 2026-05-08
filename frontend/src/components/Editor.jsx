@@ -1823,7 +1823,16 @@ const Editor = () => {
       audio.play();
       // Show which provider was used so user spots silent fallbacks
       const provider = r.headers?.['x-voice-provider'] || r.headers?.['X-Voice-Provider'];
-      const tag = { kiri_clone: "🎤 clone", kiri_standard: "🗣️ Kiri", gemini: "🟣 Gemini", edge: "🔵 Edge", mms: "🟢 MMS" }[provider] || "voice";
+      const tag = {
+        kiri_clone: "🎤 clone",
+        kiri_standard: "🗣️ Kiri",
+        gemini: "🟣 Gemini",
+        edge: "🔵 Edge",
+        mms: "🟢 MMS",
+        voxcpm: "🎙️ VoxCPM Clone",
+        voxcpm_reference_fallback: "🎙️ Clone (uploaded ref)",
+        voxcpm_source_clip_fallback: "📼 Source clip (clone unavailable)",
+      }[provider] || "voice";
       toast.success(`Saved ✓ Segment ${idx + 1} · ${tag}`, { duration: 2000 });
     } catch (e) {
       // Extract the specific reason from the blob error body
@@ -2630,20 +2639,58 @@ const Editor = () => {
                       })()}
 
                       <div className="space-y-1.5">
-                        {!actor.custom_voice && (
-                          <div className="flex items-center gap-1">
-                            <div className={`flex-1 text-[10px] px-1.5 py-1 border rounded-md truncate ${d?'bg-zinc-700 text-zinc-200 border-zinc-600':'bg-zinc-50 text-zinc-700 border-zinc-300'}`}>
-                              <span className="flex items-center gap-1">
-                                <span className={`text-[8px] font-bold px-1 py-0.5 rounded ${d?'bg-zinc-600 text-zinc-300':'bg-zinc-200 text-zinc-600'}`}>Edge</span>
-                                {(isMale ? maleVoices : femaleVoices).find(v => v.id === actor.voice)?.name || actor.voice || 'Select voice'}
-                              </span>
+                        {!actor.custom_voice && (() => {
+                          // Show the actor's CURRENT voice provider + selection,
+                          // not just Edge. Without this, picking VoxCPM Clone or
+                          // Gemini/Kiri/etc. wouldn't reflect in the card.
+                          const prov = actor.tts_provider
+                            || (actor.kiri_voice || actor.kiri_clone_id ? "kiri"
+                              : actor.gemini_voice ? "gemini"
+                              : actor.gcloud_voice ? "gcloud"
+                              : "edge");
+                          let badgeLabel = "Edge";
+                          let badgeClass = d ? "bg-zinc-600 text-zinc-300" : "bg-zinc-200 text-zinc-600";
+                          let voiceText = (isMale ? maleVoices : femaleVoices).find(v => v.id === actor.voice)?.name || actor.voice || "Select voice";
+                          if (prov === "voxcpm") {
+                            if (actor.voxcpm_reference_audio) {
+                              const fname = String(actor.voxcpm_reference_audio).split("/").pop().split("\\").pop() || "";
+                              const isAuto = fname.startsWith("voxcpm_auto_ref_");
+                              badgeLabel = "🎙️ Clone";
+                              badgeClass = d ? "bg-emerald-900/40 text-emerald-300" : "bg-emerald-100 text-emerald-700";
+                              voiceText = isAuto ? "Auto from source video" : (fname.length > 24 ? fname.slice(0, 22) + "…" : fname);
+                            } else {
+                              badgeLabel = "VoxCPM";
+                              badgeClass = d ? "bg-purple-900/40 text-purple-300" : "bg-purple-100 text-purple-700";
+                              voiceText = actor.voxcpm_instruction || "Voice design";
+                            }
+                          } else if (prov === "kiri") {
+                            badgeLabel = actor.kiri_clone_id ? "🎤 Kiri Clone" : "Kiri";
+                            badgeClass = d ? "bg-orange-900/40 text-orange-300" : "bg-orange-100 text-orange-700";
+                            voiceText = actor.kiri_voice_display || actor.kiri_voice || "Kiri voice";
+                          } else if (prov === "gemini") {
+                            badgeLabel = "Gemini";
+                            badgeClass = d ? "bg-violet-900/40 text-violet-300" : "bg-violet-100 text-violet-700";
+                            voiceText = actor.gemini_voice_display || actor.gemini_voice || "Gemini voice";
+                          } else if (prov === "gcloud") {
+                            badgeLabel = "GCloud";
+                            badgeClass = d ? "bg-blue-900/40 text-blue-300" : "bg-blue-100 text-blue-700";
+                            voiceText = actor.gcloud_voice || "Google voice";
+                          }
+                          return (
+                            <div className="flex items-center gap-1">
+                              <div className={`flex-1 text-[10px] px-1.5 py-1 border rounded-md truncate ${d?'bg-zinc-700 text-zinc-200 border-zinc-600':'bg-zinc-50 text-zinc-700 border-zinc-300'}`}>
+                                <span className="flex items-center gap-1">
+                                  <span className={`text-[8px] font-bold px-1 py-0.5 rounded ${badgeClass}`}>{badgeLabel}</span>
+                                  <span className="truncate">{voiceText}</span>
+                                </span>
+                              </div>
+                              <button onClick={() => openVoicePicker(actor.id)} data-testid={`actor-browse-voices-${actor.id}`}
+                                className={`px-2 py-1 text-[9px] font-bold rounded-md border transition-colors ${d?'bg-cyan-900/30 border-cyan-700 text-cyan-300 hover:bg-cyan-900/50':'bg-cyan-50 border-cyan-200 text-cyan-700 hover:bg-cyan-100'}`}>
+                                Browse
+                              </button>
                             </div>
-                            <button onClick={() => openVoicePicker(actor.id)} data-testid={`actor-browse-voices-${actor.id}`}
-                              className={`px-2 py-1 text-[9px] font-bold rounded-md border transition-colors ${d?'bg-cyan-900/30 border-cyan-700 text-cyan-300 hover:bg-cyan-900/50':'bg-cyan-50 border-cyan-200 text-cyan-700 hover:bg-cyan-100'}`}>
-                              Browse
-                            </button>
-                          </div>
-                        )}
+                          );
+                        })()}
                         {actor.custom_voice ? (
                           <div className={`flex items-center gap-1 px-2 py-1 rounded-md border ${d?'bg-emerald-900/20 border-emerald-700/30':'bg-emerald-50 border-emerald-200'}`}>
                             <CheckCircle className={`w-3 h-3 flex-shrink-0 ${d?'text-emerald-400':'text-emerald-600'}`} weight="fill" />
@@ -3337,6 +3384,17 @@ const Editor = () => {
             if (provider === "kiri") return a.kiri_voice_display || a.kiri_voice || "Kiri voice";
             if (provider === "gemini") return a.gemini_voice_display || a.gemini_voice || "Gemini voice";
             if (provider === "gcloud") return a.gcloud_voice || "Google voice";
+            if (provider === "voxcpm") {
+              if (a.voxcpm_reference_audio) {
+                // Clone voice from uploaded or auto-extracted reference
+                const fname = String(a.voxcpm_reference_audio).split("/").pop().split("\\").pop() || "";
+                const isAuto = fname.startsWith("voxcpm_auto_ref_");
+                return `🎙️ ${isAuto ? "Clone (auto from video)" : "Clone Voice"}`;
+              }
+              return a.voxcpm_instruction
+                ? `🎨 VoxCPM2 (${String(a.voxcpm_instruction).slice(0, 30)})`
+                : "VoxCPM2";
+            }
             return a.voice || "Auto (default)";
           })()}
           voiceProvider={(() => {
