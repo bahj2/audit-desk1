@@ -5005,16 +5005,63 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
             if attempt < 2:
                 await asyncio.sleep(3 + attempt * 5)
     # Friendly message for ZeroGPU quota exhaustion
-    if "ZeroGPU quota" in last_err or "exceeded your Pro" in last_err:
+    primary_quota_exhausted = ("ZeroGPU quota" in last_err) or ("exceeded your Pro" in last_err)
+
+    # ── Method 3: Alternate HuggingFace Space (Kremon96/VoxCPM2) — clone-only, slow but free ──
+    # Used when the primary Space is rate-limited or down. Reference audio is REQUIRED here.
+    if reference_audio_path and os.path.exists(reference_audio_path):
+        alt_last_err = ""
+        for attempt in range(2):
+            try:
+                logger.info(f"Trying alternate HF Space Kremon96/VoxCPM2 (attempt {attempt+1}/2) — this can be slow…")
+                client = GradioClient("Kremon96/VoxCPM2", verbose=False, token=HF_TOKEN) if HF_TOKEN else GradioClient("Kremon96/VoxCPM2", verbose=False)
+                # Wrap blocking gradio call so the long wait doesn't freeze the event loop
+                # and so we can apply our own generous per-attempt timeout (8 min).
+                def _alt_call():
+                    return client.predict(
+                        reference_audio=handle_file(reference_audio_path),
+                        target_text=text,
+                        api_name="/generate",
+                    )
+                result = await asyncio.wait_for(asyncio.to_thread(_alt_call), timeout=480.0)
+                # This Space returns a tuple (audio_filepath, markdown, whisper_text)
+                audio_path_out = None
+                if isinstance(result, (tuple, list)) and len(result) >= 1:
+                    audio_path_out = result[0]
+                elif isinstance(result, str):
+                    audio_path_out = result
+                if audio_path_out and isinstance(audio_path_out, str) and os.path.exists(audio_path_out):
+                    with open(audio_path_out, "rb") as f:
+                        audio_bytes = f.read()
+                    try:
+                        os.unlink(audio_path_out)
+                    except Exception:
+                        pass
+                    logger.info(f"VoxCPM2 (alt HF Kremon96) generated {len(audio_bytes)} bytes for: {text[:50]}...")
+                    return audio_bytes
+                raise Exception(f"Alternate Space returned unexpected result: {result}")
+            except asyncio.TimeoutError:
+                alt_last_err = "alt Space timeout after 8 minutes"
+                logger.warning(f"Alt HF Space attempt {attempt+1}/2 timed out (>8 min)")
+            except Exception as e:
+                alt_last_err = str(e)[:200]
+                logger.warning(f"Alt HF Space attempt {attempt+1}/2 failed: {alt_last_err}")
+            if attempt < 1:
+                await asyncio.sleep(3)
+        # All alt attempts failed — fall through to error below, but include both errors
+        last_err = f"primary: {last_err} | alternate(Kremon96): {alt_last_err}"
+        primary_quota_exhausted = primary_quota_exhausted and ("ZeroGPU quota" in alt_last_err or "exceeded your Pro" in alt_last_err or "timeout" in alt_last_err.lower())
+
+    if primary_quota_exhausted:
         raise HTTPException(
             status_code=429,
             detail=(
-                "VoxCPM2 daily quota exhausted on HuggingFace ZeroGPU. "
+                "VoxCPM2 daily quota exhausted on HuggingFace ZeroGPU (both primary and alternate Spaces). "
                 "Please retry in ~24h, set up the self-hosted GPU server (VOXCPM_SERVER_URL), "
                 f"or add ZeroGPU credits at huggingface.co/settings/billing. Raw: {last_err}"
             ),
         )
-    raise HTTPException(status_code=502, detail=f"VoxCPM2 failed. Self-hosted server and HuggingFace both unavailable. Last error: {last_err}")
+    raise HTTPException(status_code=502, detail=f"VoxCPM2 failed. Self-hosted server and HuggingFace Spaces (primary + alternate) all unavailable. Last error: {last_err}")
 
 
 class VoxCPMPreviewRequest(BaseModel):

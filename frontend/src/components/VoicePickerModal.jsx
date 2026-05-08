@@ -208,9 +208,12 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
         formData.append("cfg_value", "2.0");
         if (voxcpmRefFile) {
           formData.append("reference_audio", voxcpmRefFile);
+          // 10 min timeout — primary HF Space is fast, but alternate Space (Kremon96/VoxCPM2)
+          // can take several minutes when used as fallback after primary quota is exhausted.
+          toast.info("VoxCPM2 cloning… this can take up to 5 minutes if the alternate Space is used.", { duration: 4000 });
           r = await axios.post(`${API}/voxcpm-clone-preview`, formData, {
             headers: { Authorization: `Bearer ${token}`, "Content-Type": "multipart/form-data" },
-            responseType: "blob", timeout: 120000
+            responseType: "blob", timeout: 600000
           });
         } else {
           r = await axios.post(`${API}/voxcpm-preview`, {
