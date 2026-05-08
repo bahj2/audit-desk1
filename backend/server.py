@@ -37,6 +37,7 @@ GOOGLE_CLOUD_TTS_API_KEY = os.environ.get('GOOGLE_CLOUD_TTS_API_KEY')
 GEMINI_TTS_API_KEY = os.environ.get('GEMINI_TTS_API_KEY')
 KIRI_TTS_API_KEY = os.environ.get('KIRI_TTS_API_KEY')
 VOXCPM_SERVER_URL = os.environ.get('VOXCPM_SERVER_URL', '')  # Self-hosted VoxCPM2 GPU server
+HF_TOKEN = os.environ.get('HF_TOKEN') or os.environ.get('HUGGINGFACE_HUB_TOKEN') or os.environ.get('HUGGING_FACE_HUB_TOKEN')
 
 GOOGLE_TTS_SYNTHESIZE_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
 GOOGLE_TTS_VOICES_URL = "https://texttospeech.googleapis.com/v1/voices"
@@ -51,6 +52,16 @@ queue_status = {}  # project_id -> {"position": int, "status": str, "step": str,
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
+if HF_TOKEN:
+    # Make sure all huggingface_hub-based libraries (transformers, speechbrain,
+    # demucs, gradio_client) see the token. Setting env vars covers every code path.
+    os.environ["HF_TOKEN"] = HF_TOKEN
+    os.environ["HUGGING_FACE_HUB_TOKEN"] = HF_TOKEN
+    os.environ["HUGGINGFACE_HUB_TOKEN"] = HF_TOKEN
+    logger.info(f"HuggingFace token loaded (***{HF_TOKEN[-6:]})")
+else:
+    logger.info("HuggingFace token NOT set — falling back to anonymous access")
 
 def put_object(path: str, data: bytes, content_type: str) -> dict:
     file_path = LOCAL_STORAGE_DIR / path
@@ -4901,7 +4912,7 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
 
     for attempt in range(3):
         try:
-            client = GradioClient("openbmb/VoxCPM-Demo", verbose=False)
+            client = GradioClient("openbmb/VoxCPM-Demo", verbose=False, hf_token=HF_TOKEN) if HF_TOKEN else GradioClient("openbmb/VoxCPM-Demo", verbose=False)
             result = client.predict(
                 text_input=text,
                 control_instruction=control_instruction or "",
