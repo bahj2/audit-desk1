@@ -3340,7 +3340,29 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 logger.info(f"VoxCPM2 auto-extend segment {segment_idx} end to {new_end:.2f}s")
             used_provider = "voxcpm"
         except Exception as e:
-            logger.warning(f"VoxCPM2 failed for segment {segment_idx}, will try Edge: {str(e)[:150]}")
+            voxcpm_error = str(e)[:200]
+            logger.warning(f"VoxCPM2 failed for segment {segment_idx}: {voxcpm_error}")
+            # USER POLICY: clone voice must NOT silently fall back to Edge TTS.
+            # If a reference audio was uploaded, use it directly as the segment audio
+            # (so the user still hears their own voice, not a robot replacement).
+            # Otherwise raise a clear error.
+            if vox_ref_path and os.path.exists(vox_ref_path):
+                try:
+                    audio_seg = AudioSegment.from_file(vox_ref_path)
+                    audio_seg = normalize_tts_loudness(audio_seg)
+                    audio_seg = apply_canvas_speed(audio_seg, seg_speed)
+                    used_provider = "voxcpm_reference_fallback"
+                    logger.info(f"VoxCPM2 failed → using uploaded reference audio for segment {segment_idx}")
+                except Exception as ref_err:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"VoxCPM2 clone failed and uploaded reference audio could not be loaded. VoxCPM error: {voxcpm_error} | Reference error: {str(ref_err)[:150]}",
+                    )
+            else:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"VoxCPM2 voice cloning failed and no uploaded reference audio is available to use as fallback. {voxcpm_error}",
+                )
 
     # Try Gemini TTS
     if audio_seg is None and provider == "gemini" and GEMINI_TTS_API_KEY and actor and actor.get("gemini_voice"):
@@ -3781,7 +3803,31 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                         logger.info(f"VoxCPM2 auto-extend segment {seg.get('id','')} end to {new_end:.2f}s (audio {audio_ms}ms > seg {seg_duration_ms}ms)")
                     return (seg, audio_seg)
                 except Exception as e:
-                    logger.warning(f"VoxCPM2 failed for {speaker}: {str(e)[:150]}, falling back to Edge TTS")
+                    voxcpm_error = str(e)[:200]
+                    # USER POLICY: clone voice must NOT silently fall back to Edge TTS.
+                    # If a reference audio is available, insert it directly into the segment
+                    # so the user still hears their own/uploaded voice. Otherwise raise.
+                    if vox_ref_path and os.path.exists(vox_ref_path):
+                        try:
+                            ref_audio = AudioSegment.from_file(vox_ref_path)
+                            ref_audio = normalize_tts_loudness(ref_audio)
+                            ref_audio = apply_canvas_speed(ref_audio, seg_speed)
+                            # Fit the reference clip to the segment slot (trim if too long)
+                            if seg_duration_ms > 0:
+                                ref_audio = trim_to_duration(ref_audio, seg_duration_ms)
+                            logger.warning(f"VoxCPM2 failed for {speaker} ({voxcpm_error}) — inserting uploaded reference audio into segment instead of Edge fallback")
+                            return (seg, ref_audio)
+                        except Exception as ref_err:
+                            logger.error(f"VoxCPM2 failed AND reference audio load failed for {speaker}: vox={voxcpm_error}, ref={str(ref_err)[:150]}")
+                            raise HTTPException(
+                                status_code=502,
+                                detail=f"VoxCPM2 clone failed for {speaker} and uploaded reference audio could not be loaded. {voxcpm_error}",
+                            )
+                    logger.error(f"VoxCPM2 failed for {speaker} and no reference audio available: {voxcpm_error}")
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"VoxCPM2 voice cloning failed for actor '{speaker}' and no uploaded reference audio is available as fallback. {voxcpm_error}",
+                    )
 
             # Google Cloud TTS
             if provider == "gcloud" and GOOGLE_CLOUD_TTS_API_KEY and (ov_gcloud_voice or speaker in actor_gcloud_voice_map):
