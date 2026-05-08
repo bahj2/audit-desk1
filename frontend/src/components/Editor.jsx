@@ -677,6 +677,65 @@ const Editor = () => {
   // doesn't rate-limit us. Tracks failures + offers one retry.
   const [batchRegenActorId, setBatchRegenActorId] = useState(null);
   const [batchRegenProgress, setBatchRegenProgress] = useState(null);
+
+  // Async regenerate helper: starts a background job on the server (avoiding the
+  // 60-second K8s ingress timeout that breaks slow VoxCPM Khmer cloning ~60–120 s)
+  // and polls /regenerate-job/{job_id} until completion. Returns an axios-shaped
+  // {data, headers} object on success or throws an axios-shaped error on failure.
+  // ms_total is the absolute hard timeout (default 10 min).
+  const regenerateSegmentViaJob = async (idx, opts = {}) => {
+    const { speed = 0, raw = false, ms_total = 600000, poll_interval = 2500 } = opts;
+    const qs = `?speed=${encodeURIComponent(speed)}${raw ? "&raw=true" : ""}`;
+    // Step 1: kick off the background job
+    const start = await axios.post(
+      `${API}/projects/${projectId}/regenerate-segment-async/${idx}${qs}`,
+      null,
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
+    );
+    const jobId = start.data?.job_id;
+    if (!jobId) throw new Error("No job_id returned from regenerate-segment-async");
+    const t0 = Date.now();
+    // Step 2: poll. Each individual poll has a short timeout so we recover fast
+    // from transient proxy hiccups; the OUTER loop gives us up to ms_total.
+    while (Date.now() - t0 < ms_total) {
+      try {
+        const r = await axios.get(`${API}/regenerate-job/${jobId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          responseType: "blob",
+          timeout: 30000,
+          validateStatus: () => true, // we'll inspect status manually
+        });
+        const ct = (r.headers?.["content-type"] || "").toLowerCase();
+        if (r.status === 200 && ct.startsWith("audio/")) {
+          // Done — audio returned
+          return r;
+        }
+        if (r.status === 200 && (ct.includes("application/json") || ct.includes("text/"))) {
+          // Still in progress — read JSON body and wait
+          let stillRunning = false;
+          try {
+            const text = await r.data.text();
+            const parsed = JSON.parse(text);
+            stillRunning = parsed?.status === "in_progress";
+          } catch { /* ignore */ }
+          if (!stillRunning) break; // odd response — bail out of loop
+        } else if (r.status >= 400) {
+          // Failure — synthesize an axios-like error so callers see proper status/detail
+          const err = new Error(`Regenerate job failed (${r.status})`);
+          err.response = { status: r.status, data: r.data, headers: r.headers };
+          throw err;
+        }
+      } catch (e) {
+        if (e.response) throw e; // real failure
+        // network blip → keep polling
+      }
+      await new Promise(res => setTimeout(res, poll_interval));
+    }
+    const err = new Error("Regenerate job did not finish in time");
+    err.response = { status: 504, data: { detail: "Job timed out client-side" } };
+    throw err;
+  };
+
   const batchRegenAllForActor = async (actorId, retryIndices = null) => {
     if (batchRegenActorId) { toast.error("Another batch regen is running"); return; }
     const actor = actors.find(a => a.id === actorId);
@@ -697,11 +756,7 @@ const Editor = () => {
     const runOne = async (idx) => {
       if (kiriJwtDead) { failures.push(idx); return; }
       try {
-        await axios.post(
-          `${API}/projects/${projectId}/regenerate-segment/${idx}`,
-          null,
-          { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob', timeout: 120000 }
-        );
+        await regenerateSegmentViaJob(idx, { ms_total: 720000 });
         doneCount++;
         setBatchRegenProgress({ done: doneCount, total: pool.length, actorLabel: actor.label || actor.id });
       } catch (e) {
@@ -1445,9 +1500,7 @@ const Editor = () => {
   const regenerateSegment = async (idx) => {
     setRegenIdx(idx);
     try {
-      const r = await axios.post(`${API}/projects/${projectId}/regenerate-segment/${idx}`,
-        null,
-        { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob' });
+      const r = await regenerateSegmentViaJob(idx, { ms_total: 600000 });
       // Play the regenerated audio
       const url = URL.createObjectURL(r.data);
       const audio = new Audio(url);
@@ -1758,11 +1811,7 @@ const Editor = () => {
     // If the user wants to hear different voice/settings WITHOUT saving, they
     // can preview from the Voice picker's ▶ buttons (those are per-voice-file only).
     try {
-      const r = await axios.post(
-        `${API}/projects/${projectId}/regenerate-segment/${idx}?speed=${ttsSpeed}`,
-        null,
-        { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob', timeout: 90000 }
-      );
+      const r = await regenerateSegmentViaJob(idx, { speed: ttsSpeed, ms_total: 600000 });
       // Refresh segment from server so audio_path + "Saved ✓" indicator update
       try {
         const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });

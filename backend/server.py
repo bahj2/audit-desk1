@@ -18,6 +18,7 @@ import json
 import asyncio
 import io
 import shutil
+import time
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -3189,6 +3190,25 @@ async def preview_tts(project_id: str, req: PreviewRequest, authorization: str =
             os.unlink(tts_path)
 
 # Generate timestamp-aligned audio
+
+# ── Async regenerate job store ────────────────────────────────────────────
+# Long-running VoxCPM cloning (especially Khmer via Kremon96/VoxCPM2 on CPU)
+# can take 60–120 s, exceeding the 60 s default Kubernetes ingress timeout.
+# We expose an async variant that starts the job in a background task and
+# lets the frontend poll for completion, sidestepping the proxy timeout.
+# Keys: job_id (uuid). Values: dict with status, audio_bytes, provider, error, etc.
+_regen_jobs: dict = {}
+_REGEN_JOB_TTL_SECS = 1800  # purge finished jobs after 30 min
+
+
+def _purge_old_regen_jobs():
+    now = time.time()
+    stale = [jid for jid, j in _regen_jobs.items()
+             if (j.get("finished_at") and now - j["finished_at"] > _REGEN_JOB_TTL_SECS)]
+    for jid in stale:
+        _regen_jobs.pop(jid, None)
+
+
 @api_router.post("/projects/{project_id}/regenerate-segment/{segment_idx}")
 async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int = Query(0), raw: bool = Query(False), authorization: str = Header(None)):
     """Regenerate TTS audio for a single segment after text edit.
@@ -3529,6 +3549,128 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
         headers={
             "Content-Disposition": f"inline; filename={audio_filename}",
             "X-Voice-Provider": used_provider or "unknown",
+            "Access-Control-Expose-Headers": "X-Voice-Provider",
+        },
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Async variant: kick off the same regenerate work as a background task and
+# let the client poll for completion. This avoids the K8s ingress 60-s
+# proxy timeout that hits long VoxCPM Khmer cloning calls (~60–120 s).
+# ─────────────────────────────────────────────────────────────────────────
+
+async def _run_regen_job_bg(job_id: str, project_id: str, segment_idx: int, speed: int, raw: bool, authorization: str):
+    """Background worker that calls the existing regenerate logic and stashes
+    the resulting audio bytes (and provider tag) in `_regen_jobs[job_id]`."""
+    try:
+        # Reuse the sync endpoint logic by calling it directly. Its return
+        # value is a StreamingResponse — we drain its iterator to get bytes.
+        resp = await regenerate_segment_audio(
+            project_id=project_id, segment_idx=segment_idx,
+            speed=speed, raw=raw, authorization=authorization,
+        )
+        # StreamingResponse exposes .body_iterator; fall back to .body for
+        # plain Response objects.
+        chunks = []
+        provider = resp.headers.get("X-Voice-Provider", "unknown") if hasattr(resp, "headers") else "unknown"
+        if hasattr(resp, "body_iterator"):
+            async for c in resp.body_iterator:
+                if isinstance(c, str):
+                    c = c.encode()
+                chunks.append(c)
+        elif hasattr(resp, "body"):
+            chunks.append(resp.body)
+        audio_bytes = b"".join(chunks)
+        _regen_jobs[job_id].update({
+            "status": "done",
+            "finished_at": time.time(),
+            "audio_bytes": audio_bytes,
+            "provider": provider,
+        })
+        logger.info(f"Async regen job {job_id} done — {len(audio_bytes)} bytes (provider={provider})")
+    except HTTPException as he:
+        _regen_jobs[job_id].update({
+            "status": "failed",
+            "finished_at": time.time(),
+            "error": str(he.detail),
+            "status_code": he.status_code,
+        })
+        logger.warning(f"Async regen job {job_id} failed: {he.status_code} {str(he.detail)[:200]}")
+    except Exception as e:
+        _regen_jobs[job_id].update({
+            "status": "failed",
+            "finished_at": time.time(),
+            "error": str(e),
+            "status_code": 500,
+        })
+        logger.exception(f"Async regen job {job_id} crashed: {e}")
+    finally:
+        _purge_old_regen_jobs()
+
+
+@api_router.post("/projects/{project_id}/regenerate-segment-async/{segment_idx}")
+async def regenerate_segment_audio_async(
+    project_id: str, segment_idx: int,
+    speed: int = Query(0), raw: bool = Query(False),
+    authorization: str = Header(None),
+):
+    """Start a regenerate job in background. Returns {job_id} immediately so
+    the client can poll. Use this for slow paths (VoxCPM Khmer cloning)."""
+    user = await get_current_user(authorization)
+    # Light pre-validation so obvious 4xx surfaces immediately
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    segments = project.get("segments", [])
+    if segment_idx < 0 or segment_idx >= len(segments):
+        raise HTTPException(status_code=400, detail="Invalid segment index")
+
+    job_id = uuid.uuid4().hex
+    _regen_jobs[job_id] = {
+        "status": "in_progress",
+        "started_at": time.time(),
+        "user_id": user.user_id,
+        "project_id": project_id,
+        "segment_idx": segment_idx,
+    }
+    asyncio.create_task(_run_regen_job_bg(job_id, project_id, segment_idx, speed, raw, authorization))
+    logger.info(f"Async regen job {job_id} queued for project={project_id} seg={segment_idx}")
+    return {"job_id": job_id, "status": "in_progress"}
+
+
+@api_router.get("/regenerate-job/{job_id}")
+async def regenerate_job_status(job_id: str, authorization: str = Header(None)):
+    """Poll an async regenerate job. While in progress returns JSON; when
+    done streams the audio back; when failed returns an HTTPException."""
+    user = await get_current_user(authorization)
+    job = _regen_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found or expired")
+    if job.get("user_id") != user.user_id:
+        raise HTTPException(status_code=403, detail="Job does not belong to you")
+    status = job.get("status", "in_progress")
+    if status == "in_progress":
+        return {
+            "status": "in_progress",
+            "elapsed_secs": round(time.time() - job.get("started_at", time.time()), 1),
+        }
+    if status == "failed":
+        # Mark consumed and surface error
+        sc = job.get("status_code", 502)
+        err = job.get("error", "VoxCPM2 regenerate failed")
+        raise HTTPException(status_code=sc, detail=err)
+    # status == "done" → stream audio bytes
+    audio_bytes = job.get("audio_bytes") or b""
+    provider = job.get("provider", "unknown")
+    if not audio_bytes:
+        raise HTTPException(status_code=500, detail="Job marked done but no audio data found")
+    return StreamingResponse(
+        io.BytesIO(audio_bytes),
+        media_type="audio/mpeg",
+        headers={
+            "Content-Disposition": "inline; filename=regenerated.mp3",
+            "X-Voice-Provider": provider,
             "Access-Control-Expose-Headers": "X-Voice-Provider",
         },
     )
