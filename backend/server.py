@@ -4889,30 +4889,49 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
 
     # ── Method 1: Self-hosted GPU server (fast, reliable) ──
     if VOXCPM_SERVER_URL:
-        for attempt in range(2):
-            try:
-                async with httpx.AsyncClient(timeout=120.0) as client:
-                    form_data = {"text": text, "control_instruction": control_instruction or "", "cfg_value": str(cfg_value)}
-                    files = {}
-                    if reference_audio_path and os.path.exists(reference_audio_path):
-                        files["reference_audio"] = ("ref.wav", open(reference_audio_path, "rb"), "audio/wav")
-                    r = await client.post(f"{VOXCPM_SERVER_URL}/generate", data=form_data, files=files if files else None)
-                    if r.status_code == 200:
-                        logger.info(f"VoxCPM2 (self-hosted) generated {len(r.content)} bytes for: {text[:50]}...")
-                        return r.content
-                    logger.warning(f"VoxCPM2 server returned {r.status_code}: {r.text[:100]}")
-            except Exception as e:
-                logger.warning(f"VoxCPM2 server attempt {attempt+1}/2 failed: {str(e)[:100]}")
-                if attempt < 1:
-                    await asyncio.sleep(2)
+        # Quick TCP probe so we don't waste 120s when the server is offline.
+        import socket
+        from urllib.parse import urlparse
+        p = urlparse(VOXCPM_SERVER_URL)
+        host = p.hostname
+        port = p.port or (443 if p.scheme == "https" else 80)
+        server_alive = False
+        try:
+            with socket.create_connection((host, port), timeout=3):
+                server_alive = True
+        except Exception as _e:
+            logger.info(f"VoxCPM2 self-hosted server {host}:{port} unreachable ({_e}) — using HF Space fallback")
+        if server_alive:
+            for attempt in range(2):
+                try:
+                    async with httpx.AsyncClient(timeout=120.0) as client:
+                        form_data = {"text": text, "control_instruction": control_instruction or "", "cfg_value": str(cfg_value)}
+                        files = {}
+                        if reference_audio_path and os.path.exists(reference_audio_path):
+                            files["reference_audio"] = ("ref.wav", open(reference_audio_path, "rb"), "audio/wav")
+                        r = await client.post(f"{VOXCPM_SERVER_URL}/generate", data=form_data, files=files if files else None)
+                        if r.status_code == 200:
+                            logger.info(f"VoxCPM2 (self-hosted) generated {len(r.content)} bytes for: {text[:50]}...")
+                            return r.content
+                        logger.warning(f"VoxCPM2 server returned {r.status_code}: {r.text[:100]}")
+                except Exception as e:
+                    logger.warning(f"VoxCPM2 server attempt {attempt+1}/2 failed: {str(e)[:100]}")
+                    if attempt < 1:
+                        await asyncio.sleep(2)
 
     # ── Method 2: HuggingFace Space API (free, but unstable) ──
     from gradio_client import Client as GradioClient, handle_file
     ref_input = handle_file(reference_audio_path) if reference_audio_path and os.path.exists(reference_audio_path) else None
 
+    # Try denoise=True first (best quality on noisy refs); if the Space's
+    # internal enhancer rejects the clip, retry with denoise=False on the
+    # next attempt so a clean, already-noiseless reference still works.
+    last_err = ""
     for attempt in range(3):
+        # Attempt 0: denoise=True (only if ref provided). Attempts 1,2: denoise=False.
+        denoise_flag = bool(reference_audio_path) and attempt == 0
         try:
-            client = GradioClient("openbmb/VoxCPM-Demo", verbose=False, hf_token=HF_TOKEN) if HF_TOKEN else GradioClient("openbmb/VoxCPM-Demo", verbose=False)
+            client = GradioClient("openbmb/VoxCPM-Demo", verbose=False, token=HF_TOKEN) if HF_TOKEN else GradioClient("openbmb/VoxCPM-Demo", verbose=False)
             result = client.predict(
                 text_input=text,
                 control_instruction=control_instruction or "",
@@ -4921,7 +4940,7 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
                 prompt_text_input="",
                 cfg_value_input=cfg_value,
                 do_normalize=False,
-                denoise=bool(reference_audio_path),
+                denoise=denoise_flag,
                 api_name="/generate"
             )
             if isinstance(result, str) and os.path.exists(result):
@@ -4931,14 +4950,25 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
                     os.unlink(result)
                 except Exception:
                     pass
-                logger.info(f"VoxCPM2 (HF Space) generated {len(audio_bytes)} bytes for: {text[:50]}...")
+                logger.info(f"VoxCPM2 (HF Space, denoise={denoise_flag}) generated {len(audio_bytes)} bytes for: {text[:50]}...")
                 return audio_bytes
             raise Exception(f"VoxCPM2 returned unexpected result: {result}")
         except Exception as e:
-            logger.warning(f"VoxCPM2 HF attempt {attempt+1}/3 failed: {str(e)[:100]}")
+            last_err = str(e)[:200]
+            logger.warning(f"VoxCPM2 HF attempt {attempt+1}/3 (denoise={denoise_flag}) failed: {last_err}")
             if attempt < 2:
                 await asyncio.sleep(3 + attempt * 5)
-    raise HTTPException(status_code=502, detail="VoxCPM2 failed. Self-hosted server and HuggingFace both unavailable.")
+    # Friendly message for ZeroGPU quota exhaustion
+    if "ZeroGPU quota" in last_err or "exceeded your Pro" in last_err:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "VoxCPM2 daily quota exhausted on HuggingFace ZeroGPU. "
+                "Please retry in ~24h, set up the self-hosted GPU server (VOXCPM_SERVER_URL), "
+                f"or add ZeroGPU credits at huggingface.co/settings/billing. Raw: {last_err}"
+            ),
+        )
+    raise HTTPException(status_code=502, detail=f"VoxCPM2 failed. Self-hosted server and HuggingFace both unavailable. Last error: {last_err}")
 
 
 class VoxCPMPreviewRequest(BaseModel):
