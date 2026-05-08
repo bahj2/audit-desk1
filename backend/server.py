@@ -3322,6 +3322,11 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 vox_ref_path = os.path.join(str(LOCAL_STORAGE_DIR), vox_ref) if not os.path.isabs(vox_ref) else vox_ref
                 if not os.path.exists(vox_ref_path):
                     vox_ref_path = None
+            # If still no reference audio → auto-extract one from the source video
+            # using the actor's longest segment. This lets VoxCPM clone the
+            # actor's voice without the user uploading anything manually.
+            if not vox_ref_path:
+                vox_ref_path = await ensure_actor_voxcpm_reference(project, actor, segments)
             audio_bytes = await synthesize_voxcpm(
                 text=seg["translated"],
                 control_instruction=vox_instruction,
@@ -3829,6 +3834,10 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     vox_ref_path = os.path.join(str(LOCAL_STORAGE_DIR), vox_ref) if not os.path.isabs(vox_ref) else vox_ref
                     if not os.path.exists(vox_ref_path):
                         vox_ref_path = None
+                # Auto-extract a reference clip from the source video if the actor
+                # doesn't have one yet — so VoxCPM cloning works without manual upload.
+                if not vox_ref_path and actor_obj:
+                    vox_ref_path = await ensure_actor_voxcpm_reference(project, actor_obj, segments)
                 try:
                     audio_bytes = await synthesize_voxcpm(
                         text=seg["translated"],
@@ -5008,6 +5017,93 @@ async def synthesize_kiri_clone(text: str, voice_clone_id: int, jwt: str) -> byt
 
 
 # ── VoxCPM2 TTS (Free, Open Source, 30 Languages) ──
+
+async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: list, min_dur: float = 4.0, max_dur: float = 12.0) -> str | None:
+    """Make sure the actor has a VoxCPM reference audio clip.
+
+    If the actor already has `voxcpm_reference_audio` set and the file exists,
+    that path is returned. Otherwise we automatically extract a voice sample
+    from the source video using the actor's longest segment, save it to
+    persistent storage, update the actor record in MongoDB, and return the
+    new path. This means voice cloning works out-of-the-box without the user
+    having to upload anything manually.
+
+    Returns the absolute filesystem path of the reference audio, or None if
+    extraction was impossible (e.g. no source media, no matching segments).
+    """
+    # 1) If already set and exists → done
+    existing = actor.get("voxcpm_reference_audio")
+    if existing:
+        candidate = existing if os.path.isabs(existing) else os.path.join(str(LOCAL_STORAGE_DIR), existing)
+        if os.path.exists(candidate):
+            return candidate
+
+    # 2) Need source media to extract from
+    src_rel = project.get("original_file_path")
+    if not src_rel:
+        return None
+
+    speaker = actor.get("id") or actor.get("speaker") or actor.get("speaker_name") or ""
+    actor_id = actor.get("id") or speaker or "default"
+    if not speaker:
+        return None
+
+    # 3) Find the longest segment belonging to this actor (capped at max_dur)
+    candidate_segs = [s for s in segments if (s.get("speaker") or "") == speaker and float(s.get("end", 0) or 0) > float(s.get("start", 0) or 0)]
+    if not candidate_segs:
+        return None
+    candidate_segs.sort(key=lambda s: (float(s.get("end", 0) or 0) - float(s.get("start", 0) or 0)), reverse=True)
+    chosen = candidate_segs[0]
+    seg_start = float(chosen.get("start", 0) or 0)
+    seg_end = float(chosen.get("end", 0) or 0)
+    dur = max(min(seg_end - seg_start, max_dur), 0.5)
+    if dur < min_dur and len(candidate_segs) > 1:
+        # Try to concatenate the top-N longest segments to reach min_dur
+        # (simpler: just use the longest; VoxCPM works with as little as 2-3 s)
+        pass
+
+    # 4) Extract via ffmpeg
+    try:
+        src_bytes, _ = get_object(src_rel)
+    except Exception:
+        return None
+
+    safe_id = "".join(c for c in str(actor_id) if c.isalnum() or c in ("-", "_"))[:32] or "actor"
+    rel_path = f"voxcpm_auto_ref_{project.get('project_id','x')}_{safe_id}_{uuid.uuid4().hex[:6]}.wav"
+    abs_path = os.path.join(str(LOCAL_STORAGE_DIR), rel_path)
+    tmp_src = os.path.join(tempfile.gettempdir(), f"src_{project.get('project_id','x')}_{uuid.uuid4().hex[:6]}")
+    try:
+        with open(tmp_src, "wb") as f:
+            f.write(src_bytes)
+        subprocess.run([
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-ss", f"{seg_start:.3f}", "-i", tmp_src,
+            "-t", f"{dur:.3f}",
+            "-vn", "-ac", "1", "-ar", "16000",
+            abs_path,
+        ], capture_output=True, timeout=30)
+    finally:
+        try: os.unlink(tmp_src)
+        except Exception: pass
+
+    if not os.path.exists(abs_path) or os.path.getsize(abs_path) < 1000:
+        try: os.unlink(abs_path)
+        except Exception: pass
+        return None
+
+    # 5) Persist to actor record so future calls reuse it
+    try:
+        await db.projects.update_one(
+            {"project_id": project.get("project_id"), "actors.id": actor_id},
+            {"$set": {"actors.$.voxcpm_reference_audio": rel_path}},
+        )
+        actor["voxcpm_reference_audio"] = rel_path
+        logger.info(f"Auto-extracted VoxCPM reference for actor '{speaker}': {rel_path} ({dur:.1f}s @ {seg_start:.2f}s)")
+    except Exception as e:
+        logger.warning(f"Failed to persist auto VoxCPM reference for '{speaker}': {e}")
+
+    return abs_path
+
 
 async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_audio_path: str = None, cfg_value: float = 2.0) -> bytes:
     """Generate speech using VoxCPM2.
