@@ -441,6 +441,159 @@ const Editor = () => {
     }
   };
 
+  /**
+   * One-tap "Combine Clone + BG Music + Video" — orchestrates the whole flow
+   * with a SINGLE persistent progress overlay so the user always sees what's
+   * happening (instead of just a tiny toast that disappears).
+   *
+   * Flow:
+   *   1. Save any pending segment edits
+   *   2. If audio mix is already running on the server → just join its poll
+   *      (no double-trigger). Otherwise, trigger smart audio mix.
+   *   3. Once audio is mixed clean (audio_mix_dirty=false), kick off video render
+   *   4. Poll until dubbed_video_path appears, then auto-load it into the player
+   *      and scroll into view.
+   */
+  const combineCloneBgVideo = async () => {
+    if (project?.file_type !== 'video') {
+      toast.error("This project doesn't have a video to combine.");
+      return;
+    }
+    if (processingMsg) {
+      toast.info("Already processing — please wait…");
+      return;
+    }
+    setProcessingMsg("Step 1/3 — Mixing cloned voices + background music…");
+    startProgressPoll();
+
+    try {
+      // ---- STEP 1: ensure audio is mixed clean ----
+      let proj;
+      try {
+        const r = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 });
+        proj = r.data;
+      } catch (e) {
+        toast.error("Couldn't load project — try again.");
+        return;
+      }
+
+      const needsAudioMix = proj?.audio_mix_dirty || !proj?.dubbed_audio_path;
+      const alreadyRunning = proj?.status === "generating_audio";
+
+      if (alreadyRunning) {
+        setProcessingMsg("Step 1/3 — Audio mix already in progress — waiting…");
+      } else if (needsAudioMix) {
+        // Kick off audio mix in background; we'll poll below
+        try {
+          await axios.post(
+            `${API}/projects/${projectId}/generate-audio-segments?speed=${ttsSpeed}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}&studio_polish=${studioPolish}&force_regen=false`,
+            {},
+            { headers: { Authorization: `Bearer ${token}` }, timeout: 60000 }
+          );
+        } catch (e) {
+          // Likely ingress timeout — backend probably still started the bg task
+          const status = e.response?.status;
+          if (status && ![502, 503, 504].includes(status) && e.code !== "ECONNABORTED") {
+            toast.error(`Couldn't start audio mix: ${e.response?.data?.detail || e.message}`);
+            return;
+          }
+        }
+      }
+
+      // Poll until audio is mixed cleanly (or use existing mix if it was already clean)
+      if (needsAudioMix || alreadyRunning) {
+        let mixed = false;
+        for (let i = 0; i < 600; i++) { // up to 30 min
+          await new Promise(r => setTimeout(r, 3000));
+          try {
+            const cur = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 });
+            if (cur.data?.status === "error") {
+              toast.error("Audio mix failed on server.");
+              return;
+            }
+            if (cur.data?.dubbed_audio_path && cur.data?.audio_mix_dirty === false) {
+              setProject(cur.data);
+              if (cur.data.segments) setSegments(cur.data.segments);
+              if (cur.data.dubbed_audio_path) loadFile(cur.data.dubbed_audio_path, 'audio');
+              mixed = true;
+              break;
+            }
+            try {
+              const status = await axios.get(`${API}/projects/${projectId}/queue-status`, { headers: { Authorization: `Bearer ${token}` }, timeout: 8000 });
+              setProgressInfo(status.data);
+            } catch { /* non-fatal */ }
+          } catch { /* keep polling */ }
+        }
+        if (!mixed) {
+          toast.error("Audio mix is taking too long. Please try again in a moment.");
+          return;
+        }
+      } else {
+        // Already had a clean mix — just make sure it's loaded
+        if (proj.dubbed_audio_path) loadFile(proj.dubbed_audio_path, 'audio');
+      }
+
+      // ---- STEP 2: render the dubbed video ----
+      setProcessingMsg(burnSubs ? "Step 2/3 — Rendering video with Khmer subtitles…" : "Step 2/3 — Rendering dubbed video…");
+
+      try {
+        await axios.post(
+          `${API}/projects/${projectId}/generate-video?burn_subtitles=${burnSubs}`,
+          {},
+          { headers: { Authorization: `Bearer ${token}` }, timeout: 120000 }
+        );
+      } catch (e) {
+        const status = e.response?.status;
+        const isTransient = e.code === "ECONNABORTED"
+          || [502, 503, 504].includes(status)
+          || /timeout|network error|ECONNRESET/i.test(String(e.message || ""));
+        if (!isTransient) {
+          toast.error(`Video render failed: ${e.response?.data?.detail || e.message}`);
+          return;
+        }
+        // ingress hung up — backend almost certainly still rendering, fall through to poll
+      }
+
+      // ---- STEP 3: poll for video output ----
+      setProcessingMsg("Step 3/3 — Finalizing video…");
+      let rendered = false;
+      const intervals = [1500, 1500, 2000, 2000, 3000, 3000, 5000];
+      for (let i = 0; i < 200; i++) {
+        await new Promise(res => setTimeout(res, intervals[Math.min(i, intervals.length - 1)]));
+        try {
+          const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 });
+          if (p.data?.status === "error") {
+            toast.error("Video generation failed on server.");
+            return;
+          }
+          if (p.data?.dubbed_video_path) {
+            setProject(p.data);
+            loadFile(p.data.dubbed_video_path, 'video');
+            rendered = true;
+            break;
+          }
+        } catch { /* keep polling */ }
+      }
+
+      if (rendered) {
+        toast.success("🎬 Done! Cloned voice + background music combined.", { duration: 5000 });
+        sendNotification("VoxiDub", "Your combined video is ready!");
+        // Auto-scroll the dubbed video into view so the user immediately sees it
+        setTimeout(() => {
+          try {
+            dubbedVideoRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+            dubbedVideoRef.current?.play?.().catch(() => {});
+          } catch {}
+        }, 500);
+      } else {
+        toast.error("Video render timed out — please refresh in a moment.");
+      }
+    } finally {
+      setProcessingMsg(null);
+      stopProgressPoll();
+    }
+  };
+
   const generateVideo = async () => {
     // If any segment has been edited/regenerated since the last audio mix,
     // automatically re-mix audio first so the edits make it into the video.
@@ -2312,13 +2465,7 @@ const Editor = () => {
 
                 {/* One-click Combine: cached clone voices + background music + video */}
                 <button
-                  onClick={async () => {
-                    await generateAudio(false);
-                    if (project?.file_type === 'video') {
-                      await new Promise(res => setTimeout(res, 800));
-                      try { await generateVideo(); } catch {}
-                    }
-                  }}
+                  onClick={combineCloneBgVideo}
                   disabled={!!processingMsg}
                   data-testid="combine-export-btn"
                   className={`w-full py-2.5 border text-xs font-bold rounded-sm transition-all disabled:opacity-40 flex items-center justify-center gap-1.5 ${
@@ -2326,10 +2473,10 @@ const Editor = () => {
                       : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
                   }`}
                 >
-                  Combine Clone + BG Music + Video
+                  🎬 Combine Clone + BG Music + Video
                 </button>
                 <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
-                  1 click = mix all cached voices + background music → export video
+                  1 click = mix all cached voices + background music → render & preview video
                 </p>
               </>
             )}

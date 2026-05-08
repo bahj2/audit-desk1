@@ -38,16 +38,25 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] KiriTTS Auto-Resume (JWT reconnect)
 - [x] 404 Auto-Redirect + Self-Healing missing video files
 
-### New in this session (2026-04-30):
-- [x] **Enhanced Character Detection (Strategy B+C)** — Full-script analysis (no 200-line cap), multi-pass chunked analysis for long movies (45min-1.5h), conversation pair context, relationship detection, voice sample play button in confirm modal
-- [x] **smart_fit_audio** — Auto speed-up clone voice audio to fit segment duration (max 1.8x) instead of hard-trimming. Applied to KiriTTS clone/standard + final audio mix
+### Session 2026-04-30:
+- [x] **Enhanced Character Detection (Strategy B+C)** — Full-script analysis (no 200-line cap), multi-pass chunked analysis for long movies, conversation pair context, relationship detection, voice sample play button
+- [x] **smart_fit_audio** — Auto speed-up clone voice audio to fit segment duration (max 1.8x) instead of hard-trimming
 - [x] **Demucs Vocal Extraction Before Whisper** — Clean vocals extracted before transcription for 30-50% better accuracy
-- [x] **Full Disk Cleanup on Delete** — Delete project now removes ALL files: seg_audio cache, bg_audio, extracted_audio, actor voices, video/upload folders
-- [x] **scikit-learn installed** — SpeechBrain speaker detection now works (was missing sklearn)
-- [x] **MongoDB + Disk Cleanup** — Freed 1.9GB from orphan files
+- [x] **Full Disk Cleanup on Delete**
+- [x] **scikit-learn installed**
+
+### Session 2026-02 (HuggingFace VoxCPM):
+- [x] HuggingFace token integrated, fixed `.env` line break formatting bug
+- [x] VoxCPM2 primary space `openbmb/VoxCPM-Demo` and alternate `Kremon96/VoxCPM2` integrated
+- [x] Khmer-specific routing → hard-routed to `Kremon96/VoxCPM2` to preserve daily ZeroGPU quota
+- [x] Replaced Edge TTS fallback with reference-audio fallback when VoxCPM fails
+- [x] Async polling endpoints (`/regenerate-segment-async`, `/regenerate-job/{job_id}`) to bypass K8s 60s ingress timeout
+- [x] Reference audio auto-extraction with FFmpeg afftdn denoising, band-pass filter, loudnorm
+- [x] Actor cards display correct dynamic provider badges (Clone, Kiri Clone, Gemini, etc.) + "Refresh Clone" button
+- [x] **2026-02 — 1-click Combine Clone + BG Music + Video** — New `combineCloneBgVideo()` orchestrator with persistent 3-step progress overlay (Mix → Render → Finalize), idempotent audio-mix detection, auto-scroll & auto-play dubbed video, 502/timeout-resilient polling
 
 ## Desktop App (.exe)
-- `/app/desktop/` — Electron project (main, preload, license, splash, build scripts)
+- `/app/desktop/` — Electron project
 - License API: POST /api/license/check, /activate, /generate
 
 ## Upcoming Tasks
@@ -62,14 +71,14 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [ ] Auto-speed segment detection based on text length and duration (P1)
 - [ ] Hybrid Vision + Voice Pipeline (Gemini Vision) (P2)
 - [ ] Fish Audio / self-hosted XTTS-v2 (P2)
-- [ ] Auto-scroll to output video panel (P3)
 - [ ] Stripe payment (Free/Basic/Pro plans) (P0)
 - [ ] Queue system for multiple users (P1)
 - [ ] Mini-Kapwing Phase 2: drag-to-move segments, video-thumbnails track (P1)
-- [ ] Refactor server.py (~5400 lines → modules) (P1)
+- [ ] Refactor server.py (~6200 lines → modules) (P1)
 
 ## Tech Notes
 - smart_fit_audio: max 1.8x speedup for clone voices, uses ffmpeg atempo chain
 - Demucs pre-transcription: 44kHz stereo → extract vocals → 16kHz mono for Whisper
-- Full delete cleanup: seg_audio_*, bg_audio, extracted_audio, project folders, actor voices
-- Disk: 9.8GB total, monitor /app/uploads/ and /tmp/
+- Khmer text MUST hard-route to `Kremon96/VoxCPM2` (don't waste primary HF ZeroGPU quota)
+- All HF inference >60s MUST use async polling endpoints (K8s ingress drops at 60s)
+- Combine flow polls `audio_mix_dirty=false && dubbed_audio_path` as completion signal
