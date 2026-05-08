@@ -2684,6 +2684,31 @@ const Editor = () => {
                                   <span className="truncate">{voiceText}</span>
                                 </span>
                               </div>
+                              {prov === "voxcpm" && actor.voxcpm_reference_audio &&
+                                String(actor.voxcpm_reference_audio).split("/").pop().startsWith("voxcpm_auto_ref_") && (
+                                <button
+                                  onClick={async () => {
+                                    if (!window.confirm("Re-extract a fresh denoised clone reference from the source video for this actor?")) return;
+                                    try {
+                                      await axios.post(
+                                        `${API}/projects/${projectId}/actors/${actor.id}/reset-clone-reference`,
+                                        null,
+                                        { headers: { Authorization: `Bearer ${token}` } }
+                                      );
+                                      // Refresh project data so UI shows the cleared reference
+                                      const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
+                                      if (p.data?.actors) setActors(p.data.actors);
+                                      toast.success("Clone reference cleared. Next regenerate will create a fresh denoised reference.", { duration: 4500 });
+                                    } catch (e) {
+                                      toast.error("Failed to reset clone reference: " + (e?.response?.data?.detail || e.message));
+                                    }
+                                  }}
+                                  title="Re-extract clone reference from source video (with denoising)"
+                                  className={`px-1.5 py-1 text-[9px] rounded-md border transition-colors ${d?'bg-emerald-900/30 border-emerald-700 text-emerald-300 hover:bg-emerald-900/50':'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'}`}
+                                >
+                                  ↻
+                                </button>
+                              )}
                               <button onClick={() => openVoicePicker(actor.id)} data-testid={`actor-browse-voices-${actor.id}`}
                                 className={`px-2 py-1 text-[9px] font-bold rounded-md border transition-colors ${d?'bg-cyan-900/30 border-cyan-700 text-cyan-300 hover:bg-cyan-900/50':'bg-cyan-50 border-cyan-200 text-cyan-700 hover:bg-cyan-100'}`}>
                                 Browse

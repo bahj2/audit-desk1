@@ -3676,6 +3676,37 @@ async def regenerate_job_status(job_id: str, authorization: str = Header(None)):
     )
 
 
+@api_router.post("/projects/{project_id}/actors/{actor_id}/reset-clone-reference")
+async def reset_actor_clone_reference(project_id: str, actor_id: str, authorization: str = Header(None)):
+    """Clear the actor's `voxcpm_reference_audio` so the next VoxCPM call
+    auto-extracts a fresh reference (using the latest denoised pipeline).
+    Also deletes the old reference file from disk to avoid orphans."""
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    actors = project.get("actors", [])
+    target = next((a for a in actors if a.get("id") == actor_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Actor not found")
+    old_ref = target.get("voxcpm_reference_audio")
+    if old_ref:
+        # Delete the old auto-extracted file (keep user-uploaded refs untouched on disk)
+        old_abs = os.path.join(str(LOCAL_STORAGE_DIR), old_ref) if not os.path.isabs(old_ref) else old_ref
+        is_auto = os.path.basename(old_ref).startswith("voxcpm_auto_ref_")
+        if is_auto and os.path.exists(old_abs):
+            try: os.unlink(old_abs)
+            except Exception: pass
+    await db.projects.update_one(
+        {"project_id": project_id, "actors.id": actor_id},
+        {"$unset": {"actors.$.voxcpm_reference_audio": ""}},
+    )
+    logger.info(f"Cleared VoxCPM clone reference for project={project_id} actor={actor_id}")
+    return {"status": "ok", "message": "Clone reference cleared. Next regenerate will auto-extract a fresh denoised reference from the source video."}
+
+
+
+
 @api_router.post("/projects/{project_id}/extract-background")
 async def extract_background_endpoint(project_id: str, authorization: str = Header(None)):
     """Extract background audio (remove human voice, keep music/sfx) using Demucs AI. Runs in background."""
@@ -5160,15 +5191,21 @@ async def synthesize_kiri_clone(text: str, voice_clone_id: int, jwt: str) -> byt
 
 # ── VoxCPM2 TTS (Free, Open Source, 30 Languages) ──
 
-async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: list, min_dur: float = 4.0, max_dur: float = 12.0) -> str | None:
+async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: list, min_dur: float = 6.0, max_dur: float = 15.0) -> str | None:
     """Make sure the actor has a VoxCPM reference audio clip.
 
     If the actor already has `voxcpm_reference_audio` set and the file exists,
-    that path is returned. Otherwise we automatically extract a voice sample
-    from the source video using the actor's longest segment, save it to
-    persistent storage, update the actor record in MongoDB, and return the
-    new path. This means voice cloning works out-of-the-box without the user
-    having to upload anything manually.
+    that path is returned. Otherwise we automatically build a clean reference
+    by:
+      1) selecting the actor's longest segments (skipping the first 3s of
+         the video to avoid intro music/credits),
+      2) concatenating up to ~12 s of speech,
+      3) running ffmpeg `afftdn` (FFT denoiser) + voice band-pass to strip
+         background music/noise that confuses VoxCPM's speaker encoder,
+      4) saving the cleaned clip and persisting its path on the actor in DB.
+
+    This makes voice cloning sound like the actual speaker even when the
+    source has music/noise in the background.
 
     Returns the absolute filesystem path of the reference audio, or None if
     extraction was impossible (e.g. no source media, no matching segments).
@@ -5190,21 +5227,42 @@ async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: li
     if not speaker:
         return None
 
-    # 3) Find the longest segment belonging to this actor (capped at max_dur)
-    candidate_segs = [s for s in segments if (s.get("speaker") or "") == speaker and float(s.get("end", 0) or 0) > float(s.get("start", 0) or 0)]
+    # 3) Find candidate segments belonging to this actor.
+    #   - Skip segments starting in the first 3 s of the video (likely intro music).
+    #   - Sort by duration desc and pick top-N to concatenate up to ~12 s of speech.
+    candidate_segs = [s for s in segments
+                      if (s.get("speaker") or "") == speaker
+                      and float(s.get("end", 0) or 0) > float(s.get("start", 0) or 0)
+                      and float(s.get("start", 0) or 0) >= 3.0]
+    # Fallback: if filtering by start>=3s eliminates everything, take any segment
+    if not candidate_segs:
+        candidate_segs = [s for s in segments
+                          if (s.get("speaker") or "") == speaker
+                          and float(s.get("end", 0) or 0) > float(s.get("start", 0) or 0)]
     if not candidate_segs:
         return None
     candidate_segs.sort(key=lambda s: (float(s.get("end", 0) or 0) - float(s.get("start", 0) or 0)), reverse=True)
-    chosen = candidate_segs[0]
-    seg_start = float(chosen.get("start", 0) or 0)
-    seg_end = float(chosen.get("end", 0) or 0)
-    dur = max(min(seg_end - seg_start, max_dur), 0.5)
-    if dur < min_dur and len(candidate_segs) > 1:
-        # Try to concatenate the top-N longest segments to reach min_dur
-        # (simpler: just use the longest; VoxCPM works with as little as 2-3 s)
-        pass
 
-    # 4) Extract via ffmpeg
+    chosen_clips = []  # list of (start, end) tuples
+    accumulated = 0.0
+    for s in candidate_segs:
+        if accumulated >= max_dur:
+            break
+        ss = float(s.get("start", 0) or 0)
+        ee = float(s.get("end", 0) or 0)
+        # Cap each individual clip so a single long segment doesn't dominate
+        clip_len = min(ee - ss, max(min_dur, max_dur - accumulated))
+        if clip_len < 0.5:
+            continue
+        chosen_clips.append((ss, clip_len))
+        accumulated += clip_len
+        if accumulated >= min_dur and len(chosen_clips) >= 2:
+            # Already have a good 6+ s reference from 2+ different segments; stop early
+            break
+    if not chosen_clips:
+        return None
+
+    # 4) Pull source media bytes, extract clips, denoise, and concatenate.
     try:
         src_bytes, _ = get_object(src_rel)
     except Exception:
@@ -5213,22 +5271,56 @@ async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: li
     safe_id = "".join(c for c in str(actor_id) if c.isalnum() or c in ("-", "_"))[:32] or "actor"
     rel_path = f"voxcpm_auto_ref_{project.get('project_id','x')}_{safe_id}_{uuid.uuid4().hex[:6]}.wav"
     abs_path = os.path.join(str(LOCAL_STORAGE_DIR), rel_path)
-    tmp_src = os.path.join(tempfile.gettempdir(), f"src_{project.get('project_id','x')}_{uuid.uuid4().hex[:6]}")
+
+    tmp_dir = tempfile.mkdtemp(prefix=f"vox_ref_{safe_id}_")
+    tmp_src = os.path.join(tmp_dir, "src.bin")
     try:
         with open(tmp_src, "wb") as f:
             f.write(src_bytes)
-        subprocess.run([
-            "ffmpeg", "-y", "-loglevel", "error",
-            "-ss", f"{seg_start:.3f}", "-i", tmp_src,
-            "-t", f"{dur:.3f}",
-            "-vn", "-ac", "1", "-ar", "16000",
-            abs_path,
-        ], capture_output=True, timeout=30)
+        # Extract each clip individually with denoise + voice band-pass.
+        # afftdn: FFT denoiser (nr=20 = 20 dB noise reduction floor; nf=-25 = noise floor)
+        # highpass=80Hz: kills rumble; lowpass=8000Hz: kills sibilant hash above speech band
+        # loudnorm: normalize so concatenated chunks have consistent volume
+        clip_files = []
+        for i, (ss, dur) in enumerate(chosen_clips):
+            clip_out = os.path.join(tmp_dir, f"clip_{i}.wav")
+            subprocess.run([
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-ss", f"{ss:.3f}", "-i", tmp_src,
+                "-t", f"{dur:.3f}",
+                "-vn", "-ac", "1", "-ar", "16000",
+                "-af", "afftdn=nr=20:nf=-25,highpass=f=80,lowpass=f=8000,loudnorm=I=-23:LRA=7:TP=-2",
+                clip_out,
+            ], capture_output=True, timeout=30)
+            if os.path.exists(clip_out) and os.path.getsize(clip_out) > 1000:
+                clip_files.append(clip_out)
+        if not clip_files:
+            return None
+        # Concatenate clips with 200 ms silence between them (gives VoxCPM
+        # cleaner phrase boundaries to learn speaker characteristics).
+        if len(clip_files) == 1:
+            shutil.copy(clip_files[0], abs_path)
+        else:
+            concat_list = os.path.join(tmp_dir, "concat.txt")
+            silence = os.path.join(tmp_dir, "silence.wav")
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error",
+                            "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "0.2",
+                            silence], capture_output=True, timeout=10)
+            lines = []
+            for cf in clip_files:
+                lines.append(f"file '{cf}'")
+                if os.path.exists(silence):
+                    lines.append(f"file '{silence}'")
+            with open(concat_list, "w") as f:
+                f.write("\n".join(lines))
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error",
+                            "-f", "concat", "-safe", "0", "-i", concat_list,
+                            "-c", "copy", abs_path], capture_output=True, timeout=20)
     finally:
-        try: os.unlink(tmp_src)
+        try: shutil.rmtree(tmp_dir, ignore_errors=True)
         except Exception: pass
 
-    if not os.path.exists(abs_path) or os.path.getsize(abs_path) < 1000:
+    if not os.path.exists(abs_path) or os.path.getsize(abs_path) < 2000:
         try: os.unlink(abs_path)
         except Exception: pass
         return None
@@ -5240,7 +5332,8 @@ async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: li
             {"$set": {"actors.$.voxcpm_reference_audio": rel_path}},
         )
         actor["voxcpm_reference_audio"] = rel_path
-        logger.info(f"Auto-extracted VoxCPM reference for actor '{speaker}': {rel_path} ({dur:.1f}s @ {seg_start:.2f}s)")
+        total = sum(c[1] for c in chosen_clips)
+        logger.info(f"Auto-extracted+denoised VoxCPM reference for actor '{speaker}': {rel_path} ({total:.1f}s from {len(chosen_clips)} segment(s))")
     except Exception as e:
         logger.warning(f"Failed to persist auto VoxCPM reference for '{speaker}': {e}")
 
