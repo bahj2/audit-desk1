@@ -3359,10 +3359,55 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                         detail=f"VoxCPM2 clone failed and uploaded reference audio could not be loaded. VoxCPM error: {voxcpm_error} | Reference error: {str(ref_err)[:150]}",
                     )
             else:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"VoxCPM2 voice cloning failed and no uploaded reference audio is available to use as fallback. {voxcpm_error}",
-                )
+                # Last-resort fallback: extract this segment's own audio clip from the
+                # source video and play that. The user hears their original (untranslated)
+                # voice for this segment, which is far better than a 502 error.
+                try:
+                    if project.get("original_file_path"):
+                        seg_start = float(seg.get("start", 0) or 0)
+                        seg_end = float(seg.get("end", 0) or 0)
+                        seg_dur = max(seg_end - seg_start, 0.1)
+                        # Pull source video/audio bytes from storage and run ffmpeg
+                        from io import BytesIO
+                        src_bytes, _ = get_object(project["original_file_path"])
+                        tmp_src = os.path.join(tempfile.gettempdir(), f"src_{project_id}_{uuid.uuid4().hex[:6]}")
+                        tmp_out = tmp_src + "_seg.wav"
+                        with open(tmp_src, "wb") as f:
+                            f.write(src_bytes)
+                        ffmpeg_cmd = [
+                            "ffmpeg", "-y", "-loglevel", "error",
+                            "-ss", f"{seg_start:.3f}", "-i", tmp_src,
+                            "-t", f"{seg_dur:.3f}",
+                            "-vn", "-ac", "2", "-ar", "44100",
+                            tmp_out,
+                        ]
+                        subprocess.run(ffmpeg_cmd, capture_output=True, timeout=30)
+                        if os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 0:
+                            audio_seg = AudioSegment.from_file(tmp_out)
+                            audio_seg = normalize_tts_loudness(audio_seg)
+                            audio_seg = apply_canvas_speed(audio_seg, seg_speed)
+                            used_provider = "voxcpm_source_clip_fallback"
+                            logger.info(f"VoxCPM2 failed → using source-video clip [{seg_start:.2f}s–{seg_end:.2f}s] for segment {segment_idx}")
+                            try:
+                                os.unlink(tmp_src); os.unlink(tmp_out)
+                            except Exception:
+                                pass
+                        else:
+                            try: os.unlink(tmp_src)
+                            except Exception: pass
+                            raise Exception("ffmpeg produced empty clip")
+                    else:
+                        raise Exception("Project has no source media")
+                except Exception as src_err:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=(
+                            f"VoxCPM2 voice cloning failed and no fallback was available. "
+                            f"Upload a reference audio for this actor (actor settings → VoxCPM clone → Upload reference) "
+                            f"or wait for the daily HuggingFace ZeroGPU quota to reset. "
+                            f"VoxCPM error: {voxcpm_error} | Source-clip fallback error: {str(src_err)[:120]}"
+                        ),
+                    )
 
     # Try Gemini TTS
     if audio_seg is None and provider == "gemini" and GEMINI_TTS_API_KEY and actor and actor.get("gemini_voice"):
@@ -3823,10 +3868,47 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                                 status_code=502,
                                 detail=f"VoxCPM2 clone failed for {speaker} and uploaded reference audio could not be loaded. {voxcpm_error}",
                             )
-                    logger.error(f"VoxCPM2 failed for {speaker} and no reference audio available: {voxcpm_error}")
+                    # Last-resort fallback: extract this segment's own audio clip
+                    # from the source video so the user hears their original voice
+                    # (untranslated) instead of getting a 502 error.
+                    try:
+                        if project.get("original_file_path"):
+                            seg_start = float(seg.get("start", 0) or 0)
+                            seg_end = float(seg.get("end", 0) or 0)
+                            seg_dur = max(seg_end - seg_start, 0.1)
+                            src_bytes, _ = get_object(project["original_file_path"])
+                            tmp_src = os.path.join(tempfile.gettempdir(), f"src_{project_id}_{uuid.uuid4().hex[:6]}")
+                            tmp_out = tmp_src + "_seg.wav"
+                            with open(tmp_src, "wb") as f:
+                                f.write(src_bytes)
+                            subprocess.run([
+                                "ffmpeg", "-y", "-loglevel", "error",
+                                "-ss", f"{seg_start:.3f}", "-i", tmp_src,
+                                "-t", f"{seg_dur:.3f}",
+                                "-vn", "-ac", "2", "-ar", "44100",
+                                tmp_out,
+                            ], capture_output=True, timeout=30)
+                            if os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 0:
+                                fb_audio = AudioSegment.from_file(tmp_out)
+                                fb_audio = normalize_tts_loudness(fb_audio)
+                                fb_audio = apply_canvas_speed(fb_audio, seg_speed)
+                                if seg_duration_ms > 0:
+                                    fb_audio = trim_to_duration(fb_audio, seg_duration_ms)
+                                logger.warning(f"VoxCPM2 failed for {speaker} ({voxcpm_error}) — using source-video clip [{seg_start:.2f}s–{seg_end:.2f}s] as fallback")
+                                try: os.unlink(tmp_src); os.unlink(tmp_out)
+                                except Exception: pass
+                                return (seg, fb_audio)
+                            try: os.unlink(tmp_src)
+                            except Exception: pass
+                    except Exception as src_err:
+                        logger.error(f"VoxCPM2 source-clip fallback also failed for {speaker}: {str(src_err)[:150]}")
+                    logger.error(f"VoxCPM2 failed for {speaker} and no fallback worked: {voxcpm_error}")
                     raise HTTPException(
                         status_code=502,
-                        detail=f"VoxCPM2 voice cloning failed for actor '{speaker}' and no uploaded reference audio is available as fallback. {voxcpm_error}",
+                        detail=(
+                            f"VoxCPM2 voice cloning failed for actor '{speaker}' and no fallback was available. "
+                            f"Upload a reference audio for this actor or wait for the HuggingFace ZeroGPU quota to reset. {voxcpm_error}"
+                        ),
                     )
 
             # Google Cloud TTS
