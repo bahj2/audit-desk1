@@ -1262,6 +1262,7 @@ const Editor = () => {
       if (voiceData.provider === "voxcpm") {
         override.voxcpm_instruction = voiceData.voxcpm_instruction || "";
         override.voxcpm_cfg = voiceData.voxcpm_cfg || 2.0;
+        override.voxcpm_reference_audio = voiceData.voxcpm_reference_audio || null;
         override.display = voiceData.voiceName;
       }
       const updated = segments.map((s, i) => i === idx ? { ...s, voice_override: override, audio_path: null } : s);

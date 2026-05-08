@@ -3270,6 +3270,18 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 virtual["kiri_clone_jwt"] = override.get("kiri_clone_jwt")
             else:
                 virtual["kiri_voice"] = override.get("kiri_voice")
+        elif vp == "voxcpm":
+            # Per-segment VoxCPM clone: the override carries the uploaded reference
+            # audio path. Use it as-is (overriding any actor-level reference) so the
+            # user's chosen clone voice actually drives the output instead of falling
+            # back to the actor's auto-extracted reference (or no reference at all,
+            # which would make VoxCPM use its default voice — what the user reported).
+            if override.get("voxcpm_reference_audio") is not None:
+                virtual["voxcpm_reference_audio"] = override.get("voxcpm_reference_audio")
+            if override.get("voxcpm_instruction") is not None:
+                virtual["voxcpm_instruction"] = override.get("voxcpm_instruction")
+            if override.get("voxcpm_cfg") is not None:
+                virtual["voxcpm_cfg"] = override.get("voxcpm_cfg")
         actor = virtual
 
     # Infer provider robustly: explicit tts_provider wins, else presence of fields
@@ -3923,6 +3935,9 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             ov_gcloud_voice = None
             ov_gcloud_lang = None
             ov_edge_voice = None
+            ov_voxcpm_ref = None
+            ov_voxcpm_instr = None
+            ov_voxcpm_cfg = None
             if isinstance(ov, dict):
                 provider = ov.get("provider", provider)
                 if provider == "kiri":
@@ -3938,6 +3953,13 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     ov_gcloud_lang = ov.get("gcloud_language")
                 elif provider == "edge":
                     ov_edge_voice = ov.get("voice")
+                elif provider == "voxcpm":
+                    # Per-segment VoxCPM clone: override carries the user's uploaded
+                    # reference audio path — use it as-is (instead of auto-extracting
+                    # from source video) so the cloned voice actually matches the user's pick.
+                    ov_voxcpm_ref = ov.get("voxcpm_reference_audio")
+                    ov_voxcpm_instr = ov.get("voxcpm_instruction")
+                    ov_voxcpm_cfg = ov.get("voxcpm_cfg")
 
             # Kiri TTS (Khmer-native provider — tried FIRST for kiri-assigned actors)
             if provider == "kiri":
@@ -3989,7 +4011,8 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             # VoxCPM2 TTS (Free, 30 languages, voice cloning)
             if provider == "voxcpm":
                 actor_obj = next((a for a in actors if a.get("id") == speaker), {})
-                vox_instruction = actor_obj.get("voxcpm_instruction", "")
+                # Per-segment override values take precedence over actor-level values
+                vox_instruction = ov_voxcpm_instr if ov_voxcpm_instr is not None else actor_obj.get("voxcpm_instruction", "")
                 # Auto-differentiate voices by gender/character when no custom instruction
                 if not vox_instruction:
                     gender = actor_obj.get("gender", "female")
@@ -4001,22 +4024,28 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                         vox_instruction = f"A {age} female voice"
                     if char_name and "Male" not in char_name and "Female" not in char_name:
                         vox_instruction += f", character: {char_name}"
-                vox_ref = actor_obj.get("voxcpm_reference_audio")
+                # Reference audio: per-segment override wins over actor's reference.
+                # This is critical — without it, segments with a per-segment VoxCPM
+                # clone voice were silently using either the actor's auto-extracted
+                # reference (or no reference, which makes VoxCPM use a default voice).
+                vox_ref = ov_voxcpm_ref if ov_voxcpm_ref else actor_obj.get("voxcpm_reference_audio")
                 vox_ref_path = None
                 if vox_ref:
                     vox_ref_path = os.path.join(str(LOCAL_STORAGE_DIR), vox_ref) if not os.path.isabs(vox_ref) else vox_ref
                     if not os.path.exists(vox_ref_path):
                         vox_ref_path = None
-                # Auto-extract a reference clip from the source video if the actor
-                # doesn't have one yet — so VoxCPM cloning works without manual upload.
+                # Auto-extract a reference clip from the source video if neither the
+                # segment override nor the actor has one yet — so VoxCPM cloning works
+                # without manual upload.
                 if not vox_ref_path and actor_obj:
                     vox_ref_path = await ensure_actor_voxcpm_reference(project, actor_obj, segments)
+                vox_cfg = float(ov_voxcpm_cfg) if ov_voxcpm_cfg is not None else float(actor_obj.get("voxcpm_cfg", 2.0))
                 try:
                     audio_bytes = await synthesize_voxcpm(
                         text=seg["translated"],
                         control_instruction=vox_instruction,
                         reference_audio_path=vox_ref_path,
-                        cfg_value=float(actor_obj.get("voxcpm_cfg", 2.0)),
+                        cfg_value=vox_cfg,
                     )
                     audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
                     audio_seg = normalize_tts_loudness(audio_seg)
