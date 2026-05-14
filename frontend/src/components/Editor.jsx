@@ -2729,6 +2729,60 @@ const Editor = () => {
                               <option value="female">Female</option>
                               <option value="male">Male</option>
                             </select>
+                            {/* One-click swap gender — fixes wrong auto-detection (e.g. boy detected as girl).
+                                Also invalidates cached audio for all segments of this actor so re-generation
+                                picks the new gender's default voice. */}
+                            <button
+                              data-testid={`actor-swap-gender-${actor.id}`}
+                              title="Swap gender (fix wrong detection)"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                const newGender = (actor.gender || 'female') === 'male' ? 'female' : 'male';
+                                const newVoice = newGender === 'male' ? 'dara' : 'sophea';
+                                // Cascade: actor + all matching segments, and CLEAR cached audio so
+                                // the next Generate Audio uses the swapped voice instead of the
+                                // old (wrong) cached clip.
+                                const updatedActors = actors.map(a => a.id === actor.id
+                                  ? { ...a, gender: newGender, voice: newVoice }
+                                  : a);
+                                const updatedSegs = segments.map(s => s.speaker === actor.id
+                                  ? { ...s, gender: newGender, voice: newVoice, audio_path: null }
+                                  : s);
+                                setActors(updatedActors);
+                                setSegments(updatedSegs);
+                                try {
+                                  await axios.patch(`${API}/projects/${projectId}`,
+                                    { actors: updatedActors, segments: updatedSegs },
+                                    { headers: { Authorization: `Bearer ${token}` } });
+                                  toast.success(`${actor.label || actor.id} → ${newGender}. Re-run "Generate Audio" to apply.`, { duration: 4000 });
+                                } catch (err) {
+                                  toast.error("Swap save failed — try again");
+                                }
+                              }}
+                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded transition-colors ${
+                                d ? 'bg-zinc-700 text-amber-300 hover:bg-amber-900/40 hover:text-amber-200'
+                                  : 'bg-zinc-100 text-amber-700 hover:bg-amber-100 hover:text-amber-800'
+                              }`}
+                            >
+                              ⇅ Swap
+                            </button>
+                            {/* Pitch confidence hint — shown when detection is uncertain (150-180 Hz overlap zone) */}
+                            {(() => {
+                              const segWithPitch = segments.find(s => s.speaker === actor.id && s.pitch_confidence);
+                              if (segWithPitch?.pitch_confidence === 'uncertain') {
+                                return (
+                                  <span
+                                    title={`Pitch ${segWithPitch.pitch_hz}Hz is in the male/female overlap zone — double-check by listening`}
+                                    className={`text-[8px] font-bold px-1 py-0.5 rounded cursor-help ${
+                                      d ? 'bg-yellow-900/40 text-yellow-300' : 'bg-yellow-50 text-yellow-700'
+                                    }`}
+                                  >
+                                    ?{Math.round(segWithPitch.pitch_hz)}Hz
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
                             {actor.role && (
                               <span className={`text-[8px] px-1 py-0.5 rounded font-medium ${d?'bg-cyan-900/30 text-cyan-300':'bg-cyan-50 text-cyan-700'}`} data-testid={`actor-role-${actor.id}`}>
                                 {actor.role}

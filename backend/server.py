@@ -562,7 +562,10 @@ def detect_speakers_audio(audio_path: str, segments: list) -> list:
                     segments[i]["speaker"] = segments[neighbor]["speaker"]
                     break
 
-    # Gender detection per speaker using average pitch
+    # Gender detection per speaker using MEDIAN pitch (robust against outlier
+    # sub-harmonics and noisy frames). Threshold bumped to 165 Hz which matches
+    # standard research and better captures young/high-pitch males common in
+    # Khmer dramas/animation (princes, apprentices, teenagers).
     speaker_pitches = {}
     for i, seg in enumerate(segments):
         spk = seg["speaker"]
@@ -572,17 +575,36 @@ def detect_speakers_audio(audio_path: str, segments: list) -> list:
             speaker_pitches[spk].append(pitches[i])
 
     speaker_gender = {}
+    speaker_pitch_info = {}  # {speaker: (median_pitch, confidence_band)}
     for spk, plist in speaker_pitches.items():
-        avg_pitch = sum(plist) / len(plist)
-        # Male: ~85-170 Hz, Female: ~165-255 Hz
-        speaker_gender[spk] = "male" if avg_pitch < 160 else "female"
-        logger.info(f"{spk}: avg pitch={avg_pitch:.0f}Hz → {speaker_gender[spk]}")
+        if not plist:
+            continue
+        sorted_p = sorted(plist)
+        n = len(sorted_p)
+        median_pitch = sorted_p[n // 2] if n % 2 == 1 else (sorted_p[n // 2 - 1] + sorted_p[n // 2]) / 2
+        # Confidence band: 150–180 Hz is the overlap zone where mistakes are
+        # most likely. We still pick the best guess but log it so the UI can
+        # surface a "double-check" hint.
+        if 150 <= median_pitch <= 180:
+            band = "uncertain"
+        elif median_pitch < 150:
+            band = "high_confidence_male"
+        else:
+            band = "high_confidence_female"
+        speaker_gender[spk] = "male" if median_pitch < 165 else "female"
+        speaker_pitch_info[spk] = (median_pitch, band)
+        logger.info(f"{spk}: median pitch={median_pitch:.0f}Hz (n={n}, {band}) → {speaker_gender[spk]}")
 
-    # Apply gender and voice to all segments
+    # Apply gender and voice to all segments. Also stamp a pitch_band hint on
+    # each segment so the frontend can mark uncertain detections.
     for seg in segments:
         gender = speaker_gender.get(seg["speaker"], "female")
         seg["gender"] = gender
         seg["voice"] = "dara" if gender == "male" else "sophea"
+        info = speaker_pitch_info.get(seg["speaker"])
+        if info:
+            seg["pitch_hz"] = round(info[0], 1)
+            seg["pitch_confidence"] = info[1]
 
     return segments
 
