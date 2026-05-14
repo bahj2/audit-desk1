@@ -356,28 +356,12 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
 
           {/* Search */}
           <div className={`px-5 py-3 border-b ${d ? 'border-zinc-700' : 'border-black/10'}`}>
-            <div className={`flex items-center gap-2 px-3 py-2 rounded-sm border ${d ? 'bg-zinc-800 border-zinc-700' : 'bg-zinc-50 border-black/10'}`}>
-              <MagnifyingGlass className={`w-4 h-4 ${d ? 'text-zinc-500' : 'text-zinc-400'}`} />
-              <input
-                data-testid="voice-search-input"
-                type="text"
-                placeholder="Search language or voice name..."
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-                className={`bg-transparent text-sm flex-1 outline-none ${d ? 'text-white placeholder:text-zinc-500' : 'text-zinc-900 placeholder:text-zinc-400'}`}
-              />
-              {search && (
-                <button onClick={() => setSearch("")} className="text-zinc-400 hover:text-zinc-300">
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            <div className="flex items-center justify-between mt-2">
+            <div className="flex items-center justify-between">
               <p className={`text-[10px] ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
-                {allVoices ? `${allVoices.total_voices} voices, ${allVoices.total_languages} languages` : 'Loading...'}
+                VoxCPM2 — Voice cloning + 30 languages
               </p>
-              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-sm ${d ? 'bg-emerald-900/40 text-emerald-400' : 'bg-emerald-50 text-emerald-700'}`}>
-                Open Source
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-sm ${d ? 'bg-teal-900/40 text-teal-400' : 'bg-teal-50 text-teal-700'}`}>
+                Clone Voice
               </span>
             </div>
           </div>
@@ -540,69 +524,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                   )}
                 </div>
 
-                {filtered.map(lang => {
-                  const langName = LANG_NAMES[lang.code] || lang.code.toUpperCase();
-                  const isExpanded = expandedLang === lang.code || !!searchLower;
-                  const maleVoices = lang.male || [];
-                  const femaleVoices = lang.female || [];
-                  const totalCount = maleVoices.length + femaleVoices.length;
-                  
-                  // Inject MMS voices for Khmer
-                  const extraMale = lang.code === "km" ? khmerMMS.filter(v => v.id === "mms_khmer") : [];
-                  const extraFemale = lang.code === "km" ? khmerMMS.filter(v => v.id === "mms_khmer_f") : [];
-
-                  return (
-                    <div key={lang.code}>
-                      <button
-                        data-testid={`lang-toggle-${lang.code}`}
-                        onClick={() => setExpandedLang(isExpanded && !searchLower ? null : lang.code)}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-sm transition-colors ${
-                          d ? 'hover:bg-zinc-800' : 'hover:bg-zinc-50'
-                        } ${isExpanded ? (d ? 'bg-zinc-800' : 'bg-zinc-50') : ''}`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <Globe className={`w-3.5 h-3.5 ${d ? 'text-zinc-500' : 'text-zinc-400'}`} />
-                          <span className={`text-xs font-bold uppercase tracking-wider ${d ? 'text-zinc-300' : 'text-zinc-700'}`}>
-                            {langName}
-                          </span>
-                          <span className={`text-[10px] px-1.5 py-0.5 rounded ${d ? 'bg-zinc-700 text-zinc-400' : 'bg-zinc-200 text-zinc-500'}`}>
-                            {totalCount + (lang.code === "km" ? 2 : 0)}
-                          </span>
-                        </div>
-                        <CaretDown className={`w-3.5 h-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''} ${d ? 'text-zinc-500' : 'text-zinc-400'}`} />
-                      </button>
-                      
-                      {isExpanded && (
-                        <div className="grid grid-cols-2 gap-1.5 px-2 py-2">
-                          {/* MMS voices first for Khmer */}
-                          {extraMale.map(v => (
-                            <VoiceButton key={v.id} voice={v} isMale d={d}
-                              isPlaying={playingVoice === v.voice} isLoading={previewLoading === v.voice}
-                              onSelect={() => onSelect({ provider: "mms", voiceId: v.id, voiceName: v.name, gender: "male" })}
-                              onPreview={() => {}} isMMS />
-                          ))}
-                          {extraFemale.map(v => (
-                            <VoiceButton key={v.id} voice={v} isMale={false} d={d}
-                              isPlaying={playingVoice === v.voice} isLoading={previewLoading === v.voice}
-                              onSelect={() => onSelect({ provider: "mms", voiceId: v.id, voiceName: v.name, gender: "female" })}
-                              onPreview={() => {}} isMMS />
-                          ))}
-                          {/* Regular Edge voices */}
-                          {[...maleVoices, ...femaleVoices].map(voice => {
-                            const isMale = maleVoices.includes(voice);
-                            return (
-                              <VoiceButton key={voice.voice} voice={voice} isMale={isMale} d={d}
-                                isPlaying={playingVoice === voice.voice} isLoading={previewLoading === voice.voice}
-                                onSelect={() => onSelect({ provider: "edge", voiceId: voice.voice, voiceName: voice.name, gender: isMale ? "male" : "female" })}
-                                onPreview={() => previewVoice(voice.voice)} />
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-                {filtered.length === 0 && (
+                {filtered.length === 0 && false && (
                   <div className={`text-center py-8 text-sm ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
                     No voices found for "{search}"
                   </div>
@@ -614,7 +536,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
           {/* Footer */}
           <div className={`px-5 py-3 border-t flex items-center justify-between ${d ? 'border-zinc-700' : 'border-black/10'}`}>
             <p className={`text-[10px] ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
-              Open source voices - All languages
+              VoxCPM2 voice cloning
             </p>
             <button onClick={onClose} data-testid="voice-picker-cancel" className={`px-4 py-1.5 text-xs font-semibold rounded-sm transition-colors ${d ? 'bg-zinc-800 text-white hover:bg-zinc-700' : 'bg-zinc-100 text-zinc-950 hover:bg-zinc-200'}`}>
               Cancel
