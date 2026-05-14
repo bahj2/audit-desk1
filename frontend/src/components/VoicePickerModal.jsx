@@ -495,29 +495,58 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                         </button>
                       </div>
 
-                      {/* Presets */}
+                      {/* Khmer drama-themed Voice Design presets (15) — clone-free,
+                          VoxCPM generates a brand-new voice matching the description */}
                       {!voxcpmRefFile && (
-                        <div className="grid grid-cols-3 gap-1">
-                          {[
-                            { label: "Royal Male", instruction: "A mature royal male voice, authoritative and commanding" },
-                            { label: "Young Female", instruction: "A young sweet female voice, cheerful and energetic" },
-                            { label: "Elder Male", instruction: "An elderly wise male voice, slow and deep" },
-                            { label: "Gentle Female", instruction: "A gentle female voice, soft and warm" },
-                            { label: "Angry Male", instruction: "An angry aggressive male voice, loud and intense" },
-                            { label: "Sad Female", instruction: "A sad melancholic female voice, quiet and sorrowful" },
-                          ].map(preset => (
-                            <button
-                              key={preset.label}
-                              onClick={() => setVoxcpmInstruction(preset.instruction)}
-                              className={`text-[9px] font-bold px-1.5 py-1 rounded-sm truncate ${
-                                voxcpmInstruction === preset.instruction
-                                  ? (d ? 'bg-teal-600 text-white' : 'bg-teal-600 text-white')
-                                  : (d ? 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700' : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200')
-                              }`}
-                            >
-                              {preset.label}
-                            </button>
-                          ))}
+                        <div className="space-y-1">
+                          <p className={`text-[9px] uppercase font-bold tracking-wider ${d?'text-zinc-500':'text-zinc-400'}`}>
+                            Khmer Character Presets
+                          </p>
+                          <div className="grid grid-cols-3 gap-1" data-testid="voxcpm-presets-grid">
+                            {[
+                              { khm: "ព្រះអង្គម្ចាស់",  en: "Prince",         instruction: "A young royal prince, refined and authoritative male voice" },
+                              { khm: "ព្រះមហាក្សត្រ",  en: "King",           instruction: "A mature king, deep commanding majestic male voice" },
+                              { khm: "នាងសុរ",         en: "Royal Maiden",   instruction: "A young noble maiden, soft elegant female voice" },
+                              { khm: "ព្រះមហេសី",      en: "Queen",          instruction: "A graceful queen, warm dignified mature female voice" },
+                              { khm: "ឳពុក",           en: "Father",         instruction: "A caring father, warm mature male voice with gentle authority" },
+                              { khm: "ម្តាយ",          en: "Mother",         instruction: "A loving mother, warm tender mature female voice" },
+                              { khm: "កូនប្រុស",       en: "Young Boy",      instruction: "A playful young boy, energetic bright male voice" },
+                              { khm: "កូនស្រី",        en: "Young Girl",     instruction: "A cheerful young girl, sweet bright female voice" },
+                              { khm: "ភិក្ខុ",          en: "Monk",           instruction: "A peaceful Buddhist monk, calm wise slow male voice" },
+                              { khm: "ឆ្មាំ",           en: "Guard",          instruction: "A strong palace guard, firm commanding loud male voice" },
+                              { khm: "មនុស្សចាស់",     en: "Elder Man",      instruction: "An elderly wise man, slow gentle aged male voice" },
+                              { khm: "ស្ត្រីចំណាស់",    en: "Elder Woman",    instruction: "An elderly kind woman, soft gentle aged female voice" },
+                              { khm: "មនុស្សអាក្រក់", en: "Villain",        instruction: "A menacing villain, dark threatening male voice with cold tone" },
+                              { khm: "មេធាវី",         en: "Counselor",      instruction: "A wise intellectual counselor, measured thoughtful male voice" },
+                              { khm: "អ្នកនិទាន",      en: "Narrator",       instruction: "A clear professional narrator, neutral expressive storytelling voice" },
+                            ].map(preset => {
+                              const active = voxcpmInstruction === preset.instruction;
+                              return (
+                                <button
+                                  key={preset.en}
+                                  data-testid={`voxcpm-preset-${preset.en.replace(/\s+/g, '-').toLowerCase()}`}
+                                  onClick={() => setVoxcpmInstruction(preset.instruction)}
+                                  title={preset.instruction}
+                                  className={`flex flex-col items-center px-1.5 py-1.5 rounded-sm border transition-all ${
+                                    active
+                                      ? (d ? 'bg-teal-600 text-white border-teal-500 ring-1 ring-teal-400'
+                                           : 'bg-teal-600 text-white border-teal-700 ring-1 ring-teal-300')
+                                      : (d ? 'bg-zinc-800 text-zinc-300 border-zinc-700 hover:bg-zinc-700 hover:border-teal-700'
+                                           : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50 hover:border-teal-400')
+                                  }`}
+                                >
+                                  <span className={`text-[10px] font-bold leading-tight truncate w-full text-center ${active ? 'text-white' : ''}`}>
+                                    {preset.khm}
+                                  </span>
+                                  <span className={`text-[8px] uppercase tracking-wider ${
+                                    active ? 'text-white/80' : (d ? 'text-zinc-500' : 'text-zinc-400')
+                                  }`}>
+                                    {preset.en}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
                     </div>
