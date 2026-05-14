@@ -5411,49 +5411,45 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
     from gradio_client import Client as GradioClient, handle_file
     ref_input = handle_file(reference_audio_path) if reference_audio_path and os.path.exists(reference_audio_path) else None
 
-    # Detect Khmer text — for Khmer the user prefers Kremon96/VoxCPM2 over the primary
-    # openbmb Space (better quality / no quota fight). Skip primary entirely for Khmer
-    # and route directly to Method 3.
+    # Detect Khmer text — used later to decide how many retries to give the slow
+    # Kremon96 fallback. The user explicitly wants openbmb/VoxCPM-Demo used as
+    # the primary path for ALL languages including Khmer (faster on GPU).
     is_khmer = any('\u1780' <= ch <= '\u17FF' for ch in (text or ""))
     last_err = ""
-    if is_khmer and reference_audio_path and os.path.exists(reference_audio_path):
-        logger.info("Khmer text detected — skipping primary Space and using Kremon96/VoxCPM2 directly")
-        last_err = "skipped primary (Khmer text → using Kremon96 only)"
-    else:
-        # Try denoise=True first (best quality on noisy refs); if the Space's
-        # internal enhancer rejects the clip, retry with denoise=False on the
-        # next attempt so a clean, already-noiseless reference still works.
-        for attempt in range(3):
-            # Attempt 0: denoise=True (only if ref provided). Attempts 1,2: denoise=False.
-            denoise_flag = bool(reference_audio_path) and attempt == 0
-            try:
-                client = GradioClient("openbmb/VoxCPM-Demo", verbose=False, token=HF_TOKEN) if HF_TOKEN else GradioClient("openbmb/VoxCPM-Demo", verbose=False)
-                result = client.predict(
-                    text_input=text,
-                    control_instruction=control_instruction or "",
-                    reference_wav_path_input=ref_input,
-                    use_prompt_text=False,
-                    prompt_text_input="",
-                    cfg_value_input=cfg_value,
-                    do_normalize=False,
-                    denoise=denoise_flag,
-                    api_name="/generate"
-                )
-                if isinstance(result, str) and os.path.exists(result):
-                    with open(result, "rb") as f:
-                        audio_bytes = f.read()
-                    try:
-                        os.unlink(result)
-                    except Exception:
-                        pass
-                    logger.info(f"VoxCPM2 (HF Space, denoise={denoise_flag}) generated {len(audio_bytes)} bytes for: {text[:50]}...")
-                    return audio_bytes
-                raise Exception(f"VoxCPM2 returned unexpected result: {result}")
-            except Exception as e:
-                last_err = str(e)[:200]
-                logger.warning(f"VoxCPM2 HF attempt {attempt+1}/3 (denoise={denoise_flag}) failed: {last_err}")
-                if attempt < 2:
-                    await asyncio.sleep(3 + attempt * 5)
+    # Try denoise=True first (best quality on noisy refs); if the Space's
+    # internal enhancer rejects the clip, retry with denoise=False on the
+    # next attempt so a clean, already-noiseless reference still works.
+    for attempt in range(3):
+        # Attempt 0: denoise=True (only if ref provided). Attempts 1,2: denoise=False.
+        denoise_flag = bool(reference_audio_path) and attempt == 0
+        try:
+            client = GradioClient("openbmb/VoxCPM-Demo", verbose=False, token=HF_TOKEN) if HF_TOKEN else GradioClient("openbmb/VoxCPM-Demo", verbose=False)
+            result = client.predict(
+                text_input=text,
+                control_instruction=control_instruction or "",
+                reference_wav_path_input=ref_input,
+                use_prompt_text=False,
+                prompt_text_input="",
+                cfg_value_input=cfg_value,
+                do_normalize=False,
+                denoise=denoise_flag,
+                api_name="/generate"
+            )
+            if isinstance(result, str) and os.path.exists(result):
+                with open(result, "rb") as f:
+                    audio_bytes = f.read()
+                try:
+                    os.unlink(result)
+                except Exception:
+                    pass
+                logger.info(f"VoxCPM2 (HF Space, denoise={denoise_flag}) generated {len(audio_bytes)} bytes for: {text[:50]}...")
+                return audio_bytes
+            raise Exception(f"VoxCPM2 returned unexpected result: {result}")
+        except Exception as e:
+            last_err = str(e)[:200]
+            logger.warning(f"VoxCPM2 HF attempt {attempt+1}/3 (denoise={denoise_flag}) failed: {last_err}")
+            if attempt < 2:
+                await asyncio.sleep(3 + attempt * 5)
     # Friendly message for ZeroGPU quota exhaustion
     primary_quota_exhausted = ("ZeroGPU quota" in last_err) or ("exceeded your Pro" in last_err)
 
