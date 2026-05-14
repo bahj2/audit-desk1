@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { Waveform, CheckCircle, CaretRight } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
 
 export const StepProgress = ({ currentStep, steps, isDark }) => {
   const d = isDark;
@@ -28,6 +29,23 @@ export const ProcessingOverlay = ({ message, isDark, progressInfo }) => {
   const d = isDark;
   const fmtTime = (s) => { if (!s || s <= 0) return ""; const m = Math.floor(s / 60); const sec = Math.round(s % 60); return m > 0 ? `${m}m ${sec}s` : `${sec}s`; };
   const stepLabels = { transcribing: "Detecting Speakers", translating: "Translating", generating_audio: "Generating Audio", generating_video: "Merging Video", starting: "Starting...", removing_vocals: "Removing Human Voice (AI)", mixing_audio: "Mixing Background Music" };
+
+  // Local "time since this overlay opened" counter — gives the user instant
+  // feedback that work is happening even when backend progressInfo isn't yet
+  // populated (e.g. during the audio-mix wait phase of Combine Clone+BG+Video).
+  // Resets every time the message changes (so each step starts at 0s).
+  const [localElapsed, setLocalElapsed] = useState(0);
+  const startRef = useRef(null);
+  useEffect(() => {
+    if (!message) { startRef.current = null; setLocalElapsed(0); return; }
+    startRef.current = Date.now();
+    setLocalElapsed(0);
+    const id = setInterval(() => {
+      if (startRef.current) setLocalElapsed(Math.floor((Date.now() - startRef.current) / 1000));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [message]);
+
   return (
   <AnimatePresence>
     {message && (
@@ -44,7 +62,12 @@ export const ProcessingOverlay = ({ message, isDark, progressInfo }) => {
           <p className={`font-medium text-sm mb-1 ${d?'text-white':'text-zinc-950'}`}>
             {progressInfo?.step ? (stepLabels[progressInfo.step] || progressInfo.step) : "Processing"}
           </p>
-          <p className="text-zinc-500 text-xs mb-4">{message}</p>
+          <p className="text-zinc-500 text-xs mb-2">{message}</p>
+          {/* Always-on wait clock so user knows something is happening even when
+              the backend hasn't reported segment progress yet. */}
+          <p className={`text-[11px] font-mono mb-3 ${d ? 'text-cyan-400' : 'text-cyan-600'}`} data-testid="processing-elapsed">
+            ⏱ {fmtTime(localElapsed) || '0s'} elapsed
+          </p>
           
           {progressInfo?.total > 0 && progressInfo?.progress > 0 && (
             <div data-testid="progress-bar-container">
