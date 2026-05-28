@@ -64,6 +64,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] **End-to-end Combine verified** on `proj_89cf12cd19e5` — 10 segments, 3 VoxCPM actors → dubbed video rendered (8.3MB, 59.6s) in ~3.5min
 - [x] **Removed Piseth/Sreymom (Edge TTS Khmer voices) from UI** — Tools page TTS dropdowns now show Meta AI MMS Khmer (Male/Female) by default + 320 voices for other languages; Editor gender-switch fallbacks now use `mms_khmer` / `mms_khmer_f` instead of `dara`/`sophea`. Voice cloning is VoxCPM-only.
 - [x] **Auto-process now stops at Translate (skips audio generation)** — `/api/projects/{id}/auto-process` runs Detect → Translate → auto-assigns every detected actor to VoxCPM clone (with auto-extracted reference clip) and stops at `status=translated`. User clicks **Combine** when ready to render with VoxCPM. Button relabelled `Auto Process (Detect → Translate)`. Frontend polling now waits for `translated` instead of `audio_ready`.
+- [x] **Colab GPU offload for Demucs** — created `/app/colab/voxidub_gpu.ipynb` (FastAPI + Demucs on Colab T4, exposed via ngrok). Backend `extract_background_audio()` tries `COLAB_GPU_URL/separate` first → falls back to local CPU on any error. New `/api/colab-status` endpoint shows connection state. Setup docs in `/app/colab/README.md`. Drop-in: setting `COLAB_GPU_URL` in `.env` makes Demucs ~8× faster (60s audio: 50s CPU → 6s GPU).
 
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project

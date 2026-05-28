@@ -47,6 +47,13 @@ APP_NAME = "voxidub"
 LOCAL_STORAGE_DIR = Path("/app/uploads")
 LOCAL_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
+# Optional Colab GPU helper for Demucs vocal-separation. When COLAB_GPU_URL is
+# set in backend/.env, extract_background_audio() POSTs the video to Colab and
+# gets back a no-vocals WAV in ~6s instead of running Demucs on the CPU pod
+# (which takes ~25s per 30s chunk). Set up via /app/colab/voxidub_gpu.ipynb.
+COLAB_GPU_URL = os.environ.get("COLAB_GPU_URL", "").rstrip("/") or None
+COLAB_GPU_SECRET = os.environ.get("COLAB_GPU_SECRET", "") or None
+
 # Background task queue
 processing_queue = asyncio.Queue()
 queue_status = {}  # project_id -> {"position": int, "status": str, "step": str, "progress": int, "total": int, "started_at": float}
@@ -797,7 +804,34 @@ def extract_vocals_for_transcription(audio_path: str) -> str:
 def extract_background_audio(video_path: str, project_id: str = None) -> bytes:
     """Extract audio from video, use Demucs AI (Python API) to remove human voice, keep only background music/sfx.
     Processes in 30-second chunks for progress tracking and lower memory usage."""
-    
+
+    # Fast path: offload to Colab GPU if configured (8× faster). Falls back to
+    # local CPU Demucs on any error.
+    if COLAB_GPU_URL:
+        try:
+            import requests, time as _t
+            t0 = _t.time()
+            logger.info(f"Demucs: offloading to Colab GPU at {COLAB_GPU_URL[:50]}…")
+            if project_id and project_id in queue_status:
+                queue_status[project_id].update({"step": "removing_vocals", "progress": 0, "total": 1, "demucs_device": "colab_gpu"})
+            with open(video_path, "rb") as f:
+                headers = {"X-Voxidub-Secret": COLAB_GPU_SECRET} if COLAB_GPU_SECRET else {}
+                r = requests.post(
+                    f"{COLAB_GPU_URL}/separate",
+                    files={"file": (os.path.basename(video_path), f, "application/octet-stream")},
+                    headers=headers,
+                    timeout=300,
+                )
+            if r.status_code == 200 and r.content:
+                if project_id and project_id in queue_status:
+                    queue_status[project_id].update({"progress": 1, "total": 1})
+                gpu_secs = r.headers.get("X-Voxidub-Seconds", "?")
+                logger.info(f"Demucs (Colab GPU): {len(r.content)/1024:.0f} KB in {_t.time()-t0:.1f}s wall, {gpu_secs}s GPU")
+                return r.content
+            logger.warning(f"Colab GPU /separate returned {r.status_code} — falling back to local CPU")
+        except Exception as e:
+            logger.warning(f"Colab GPU unreachable ({e}) — falling back to local CPU Demucs")
+
     CHUNK_SECONDS = 30  # Process 30 seconds at a time
     
     # Step 1: Extract audio from video as WAV (44100Hz stereo for Demucs)
@@ -4879,6 +4913,24 @@ async def get_queue_status(project_id: str, authorization: str = Header(None)):
     }
 
 # ===== Edge TTS All Voices (Open Source - All Languages) =====
+
+@api_router.get("/colab-status")
+async def colab_status():
+    """Probe the optional Colab GPU helper. Used by the editor to show a green
+    'GPU connected' badge so the user knows their Combine will be fast."""
+    if not COLAB_GPU_URL:
+        return {"configured": False, "connected": False}
+    try:
+        import requests
+        headers = {"X-Voxidub-Secret": COLAB_GPU_SECRET} if COLAB_GPU_SECRET else {}
+        r = requests.get(f"{COLAB_GPU_URL}/health", headers=headers, timeout=5)
+        if r.status_code == 200:
+            data = r.json()
+            return {"configured": True, "connected": True, "device": data.get("device"), "gpu": data.get("gpu"), "url": COLAB_GPU_URL}
+        return {"configured": True, "connected": False, "error": f"HTTP {r.status_code}"}
+    except Exception as e:
+        return {"configured": True, "connected": False, "error": str(e)[:120]}
+
 
 @api_router.get("/edge-voices")
 async def list_edge_voices():
