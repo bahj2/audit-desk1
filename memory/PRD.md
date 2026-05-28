@@ -55,6 +55,13 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Actor cards display correct dynamic provider badges (Clone, Kiri Clone, Gemini, etc.) + "Refresh Clone" button
 - [x] **2026-02 — 1-click Combine Clone + BG Music + Video** — New `combineCloneBgVideo()` orchestrator with persistent 3-step progress overlay (Mix → Render → Finalize), idempotent audio-mix detection, auto-scroll & auto-play dubbed video, 502/timeout-resilient polling
 
+### Session 2026-05-28 (Combine Flow Hang Fix):
+- [x] **Root-caused "Step 1/3 Mixing cloned voices + background music" 5+ minute hang** — `synthesize_gemini_tts` used a non-existent model id (`gemini-3.1-flash-tts-preview`) which caused the SDK to retry up to 10× silently with no timeout
+- [x] **Switched Gemini TTS model** → `gemini-2.5-flash-preview-tts` (verified 1.5–3s response)
+- [x] **Async-native Gemini client** — replaced blocking `client.models.generate_content` with `client.aio.models.generate_content` + `asyncio.wait_for(timeout=90s)` so a stalled API call cannot freeze the FastAPI event loop
+- [x] **"Say: " prefix for non-Latin TTS** — Khmer/Thai/Lao text was being misread as instruction prompts (400 INVALID_ARGUMENT). Now auto-prefixed unless caller already provided a `[tags]` or `Say:` prompt
+- [x] **`/api/edge-voices` 500 cleared** — was transient (pre `edge_tts` install)
+
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project
 - License API: POST /api/license/check, /activate, /generate

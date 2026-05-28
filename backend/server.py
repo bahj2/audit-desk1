@@ -5666,26 +5666,44 @@ async def preview_kiri_tts(req: KiriTTSRequest):
 
 
 async def synthesize_gemini_tts(text: str, voice_name: str) -> bytes:
-    """Synthesize speech using Gemini TTS. Returns WAV bytes."""
+    """Synthesize speech using Gemini TTS. Returns WAV bytes.
+
+    Uses the async client (client.aio) and wraps the call in asyncio.wait_for
+    so a stalled API request cannot block the FastAPI event loop forever — a
+    single hang would otherwise freeze the entire 'Combine' pipeline because
+    Gemini TTS is run sequentially with a 7s gap between segments.
+    """
     import wave, io
     from google import genai
     from google.genai import types as gtypes
 
     client = genai.Client(api_key=GEMINI_TTS_API_KEY)
-    response = client.models.generate_content(
-        model='gemini-3.1-flash-tts-preview',
-        contents=text,
-        config=gtypes.GenerateContentConfig(
-            response_modalities=['AUDIO'],
-            speech_config=gtypes.SpeechConfig(
-                voice_config=gtypes.VoiceConfig(
-                    prebuilt_voice_config=gtypes.PrebuiltVoiceConfig(
-                        voice_name=voice_name,
-                    )
-                )
+    # Gemini TTS sometimes misinterprets non-Latin text (Khmer, Thai, Lao...) as
+    # an instruction prompt and refuses with 400 INVALID_ARGUMENT: "Model tried
+    # to generate text, but it should only be used for TTS."
+    # Prefixing with "Say:" forces TTS mode regardless of language/script.
+    # If the caller already passed a tagged prompt like "[drama] ...", keep it.
+    prompt = text if text.lstrip().startswith(("[", "Say:")) else f"Say: {text}"
+    try:
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model='gemini-2.5-flash-preview-tts',
+                contents=prompt,
+                config=gtypes.GenerateContentConfig(
+                    response_modalities=['AUDIO'],
+                    speech_config=gtypes.SpeechConfig(
+                        voice_config=gtypes.VoiceConfig(
+                            prebuilt_voice_config=gtypes.PrebuiltVoiceConfig(
+                                voice_name=voice_name,
+                            )
+                        )
+                    ),
+                ),
             ),
-        ),
-    )
+            timeout=90.0,
+        )
+    except asyncio.TimeoutError:
+        raise Exception("Gemini TTS request timed out after 90s")
     if not response.candidates or not response.candidates[0].content or not response.candidates[0].content.parts:
         raise Exception("Gemini TTS returned empty response")
     pcm_data = response.candidates[0].content.parts[0].inline_data.data
