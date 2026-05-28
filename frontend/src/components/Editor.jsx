@@ -700,7 +700,7 @@ const Editor = () => {
     let updated = actors.map(a => a.id === actorId ? { ...a, [field]: value } : a);
     let updatedSegs = segments;
     if (field === 'gender') {
-      const newVoice = value === 'male' ? 'dara' : 'sophea';
+      const newVoice = value === 'male' ? 'mms_khmer' : 'mms_khmer_f';
       updated = updated.map(a => a.id === actorId ? { ...a, voice: newVoice } : a);
       updatedSegs = segments.map(s => s.speaker === actorId ? { ...s, gender: value, voice: newVoice } : s);
     } else if (field === 'voice') {
@@ -2738,7 +2738,7 @@ const Editor = () => {
                               onClick={async (e) => {
                                 e.stopPropagation();
                                 const newGender = (actor.gender || 'female') === 'male' ? 'female' : 'male';
-                                const newVoice = newGender === 'male' ? 'dara' : 'sophea';
+                                const newVoice = newGender === 'male' ? 'mms_khmer' : 'mms_khmer_f';
                                 // Cascade: actor + all matching segments, and CLEAR cached audio so
                                 // the next Generate Audio uses the swapped voice instead of the
                                 // old (wrong) cached clip.
@@ -3133,7 +3133,7 @@ const Editor = () => {
                               const newSpeaker = e.target.value;
                               const newActor = actors.find(a => a.id === newSpeaker);
                               const newGender = newActor?.gender || 'female';
-                              const newVoice = newActor?.voice || (newGender === 'male' ? 'dara' : 'sophea');
+                              const newVoice = newActor?.voice || (newGender === 'male' ? 'mms_khmer' : 'mms_khmer_f');
                               const updated = [...segments];
                               updated[idx] = { ...updated[idx], speaker: newSpeaker, gender: newGender, voice: newVoice };
                               setSegments(updated);

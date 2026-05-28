@@ -61,6 +61,8 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] **Async-native Gemini client** — replaced blocking `client.models.generate_content` with `client.aio.models.generate_content` + `asyncio.wait_for(timeout=90s)` so a stalled API call cannot freeze the FastAPI event loop
 - [x] **"Say: " prefix for non-Latin TTS** — Khmer/Thai/Lao text was being misread as instruction prompts (400 INVALID_ARGUMENT). Now auto-prefixed unless caller already provided a `[tags]` or `Say:` prompt
 - [x] **`/api/edge-voices` 500 cleared** — was transient (pre `edge_tts` install)
+- [x] **End-to-end Combine verified** on `proj_89cf12cd19e5` — 10 segments, 3 VoxCPM actors → dubbed video rendered (8.3MB, 59.6s) in ~3.5min
+- [x] **Removed Piseth/Sreymom (Edge TTS Khmer voices) from UI** — Tools page TTS dropdowns now show Meta AI MMS Khmer (Male/Female) by default + 320 voices for other languages; Editor gender-switch fallbacks now use `mms_khmer` / `mms_khmer_f` instead of `dara`/`sophea`. Voice cloning is VoxCPM-only.
 
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project

@@ -8,7 +8,7 @@ export const AUTOSAVE_DELAY_MS = 2000;
 export const PROGRESS_POLL_MS = 1500;
 
 export const OUTPUT_LANGUAGES = {
-  km: { name: "Khmer", male: [{ id: "dara", name: "Piseth (Male)" }], female: [{ id: "sophea", name: "Sreymom (Female)" }] },
+  km: { name: "Khmer", male: [{ id: "mms_khmer", name: "Meta AI (Male)" }], female: [{ id: "mms_khmer_f", name: "Meta AI (Female)" }] },
   th: { name: "Thai", male: [{ id: "th_m1", name: "Niwat (Male)" }], female: [{ id: "th_f1", name: "Premwadee (Female)" }] },
   vi: { name: "Vietnamese", male: [{ id: "vi_m1", name: "NamMinh (Male)" }], female: [{ id: "vi_f1", name: "HoaiMy (Female)" }] },
   ko: { name: "Korean", male: [{ id: "ko_m1", name: "InJoon (Male)" }], female: [{ id: "ko_f1", name: "SunHi (Female)" }] },
