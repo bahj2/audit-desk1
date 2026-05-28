@@ -806,22 +806,29 @@ def extract_background_audio(video_path: str, project_id: str = None) -> bytes:
     Processes in 30-second chunks for progress tracking and lower memory usage."""
 
     # Fast path: offload to Colab GPU if configured (8× faster). Falls back to
-    # local CPU Demucs on any error.
+    # local CPU Demucs on any error. Runs in a thread so the sync `requests`
+    # call does not block the FastAPI event loop (which would prevent /queue-
+    # status polling and cause the backend to look hung).
     if COLAB_GPU_URL:
         try:
-            import requests, time as _t
+            import requests, time as _t, concurrent.futures
             t0 = _t.time()
             logger.info(f"Demucs: offloading to Colab GPU at {COLAB_GPU_URL[:50]}…")
             if project_id and project_id in queue_status:
                 queue_status[project_id].update({"step": "removing_vocals", "progress": 0, "total": 1, "demucs_device": "colab_gpu"})
-            with open(video_path, "rb") as f:
-                headers = {"X-Voxidub-Secret": COLAB_GPU_SECRET} if COLAB_GPU_SECRET else {}
-                r = requests.post(
-                    f"{COLAB_GPU_URL}/separate",
-                    files={"file": (os.path.basename(video_path), f, "application/octet-stream")},
-                    headers=headers,
-                    timeout=300,
-                )
+
+            def _call_colab():
+                with open(video_path, "rb") as fh:
+                    headers = {"X-Voxidub-Secret": COLAB_GPU_SECRET, "ngrok-skip-browser-warning": "1"} if COLAB_GPU_SECRET else {"ngrok-skip-browser-warning": "1"}
+                    return requests.post(
+                        f"{COLAB_GPU_URL}/separate",
+                        files={"file": (os.path.basename(video_path), fh, "application/octet-stream")},
+                        headers=headers,
+                        timeout=600,
+                    )
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                r = ex.submit(_call_colab).result(timeout=620)
             if r.status_code == 200 and r.content:
                 if project_id and project_id in queue_status:
                     queue_status[project_id].update({"progress": 1, "total": 1})
@@ -3809,7 +3816,12 @@ async def extract_background_endpoint(project_id: str, authorization: str = Head
             with open(tmp_video, "wb") as f:
                 f.write(video_data)
             
-            bg_bytes = extract_background_audio(tmp_video, project_id=project_id)
+            # Run in thread executor — Demucs (and the Colab GPU upload) is a
+            # blocking call; running it directly in the event loop would freeze
+            # all other requests including the frontend's /queue-status poll.
+            bg_bytes = await asyncio.get_event_loop().run_in_executor(
+                None, lambda: extract_background_audio(tmp_video, project_id=project_id)
+            )
             try: os.unlink(tmp_video)
             except: pass
             
@@ -4401,7 +4413,12 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                 tmp_video = os.path.join(tempfile.gettempdir(), f"bg_{uuid.uuid4().hex}.{ext}")
                 with open(tmp_video, "wb") as f:
                     f.write(video_data)
-                bg_bytes = extract_background_audio(tmp_video, project_id=project_id)
+                # Run in thread executor — Demucs/Colab is a blocking call;
+                # running it on the event loop would freeze the entire backend
+                # for the duration of the request (frozen polling, 502s, etc.).
+                bg_bytes = await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: extract_background_audio(tmp_video, project_id=project_id)
+                )
                 os.unlink(tmp_video)
                 if bg_bytes:
                     # Convert bg_volume (0-100%) to dB reduction
