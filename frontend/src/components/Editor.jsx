@@ -1867,7 +1867,7 @@ const Editor = () => {
   };
 
   const autoProcess = async () => {
-    setProcessingMsg("Auto-processing: Detect → Translate → Audio...");
+    setProcessingMsg("Auto-processing: Detect → Translate → Prepare VoxCPM...");
     startProgressPoll();
     try {
       const r = await axios.post(`${API}/projects/${projectId}/auto-process?speed=${ttsSpeed}&target_language=${targetLanguage}&bg_volume=${bgVolume}&voice_volume=${voiceVolume}&voice_duck=${voiceDuck}`, {}, {
@@ -1875,18 +1875,18 @@ const Editor = () => {
       });
       if (r.data.status === "processing") {
         toast.info(r.data.message || "Processing in background...");
-        // Poll until done
+        // Poll until done — auto-process now stops at `translated` (VoxCPM-ready)
         for (let i = 0; i < 200; i++) {
           await new Promise(res => setTimeout(res, 3000));
           try {
             const proj = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` } });
-            if (proj.data.status === "audio_ready" || proj.data.status === "completed" || proj.data.status === "error") {
+            if (proj.data.status === "translated" || proj.data.status === "audio_ready" || proj.data.status === "completed" || proj.data.status === "error") {
               setProject(proj.data);
               if (proj.data.segments) setSegments(proj.data.segments);
               if (proj.data.actors) setActors(proj.data.actors);
               if (proj.data.dubbed_audio_path) loadFile(proj.data.dubbed_audio_path, 'audio');
-              if (proj.data.status === "error") { toast.error("Audio generation failed"); }
-              else { toast.success("Auto-process complete!"); sendNotification("VoxiDub", "Auto-process complete!"); }
+              if (proj.data.status === "error") { toast.error("Auto-process failed"); }
+              else { toast.success("Segments ready — click Combine to render with VoxCPM"); sendNotification("VoxiDub", "Segments ready — click Combine"); }
               break;
             }
           } catch (err) { console.warn("Poll error:", err.message); }
@@ -2147,7 +2147,7 @@ const Editor = () => {
               <button onClick={autoProcess} disabled={!!processingMsg} data-testid="auto-process-btn"
                 className="w-full py-3 bg-gradient-to-r from-cyan-500/15 to-blue-500/15 border border-zinc-950/20 text-zinc-700 text-xs font-semibold rounded-sm hover:from-cyan-500/25 hover:to-blue-500/25 transition-all disabled:opacity-40 flex items-center justify-center gap-1.5">
                 <Spinner className={`w-3.5 h-3.5 ${processingMsg ? 'animate-spin' : ''}`} />
-                {processingMsg ? 'Processing...' : 'Auto Process (Detect → Translate → Audio)'}
+                {processingMsg ? 'Processing...' : 'Auto Process (Detect → Translate)'}
               </button>
             )}
 

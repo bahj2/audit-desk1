@@ -5719,7 +5719,8 @@ async def synthesize_gemini_tts(text: str, voice_name: str) -> bytes:
 
 
 
-# Auto-process: transcribe + translate + generate audio in one call
+# Auto-process: transcribe + translate, then auto-assign actors to VoxCPM clone.
+# (Audio generation is NOT done here — user clicks "Combine" to render with VoxCPM.)
 @api_router.post("/projects/{project_id}/auto-process")
 async def auto_process(project_id: str, speed: int = Query(2), target_language: str = Query("km"), bg_volume: int = Query(0), voice_volume: int = Query(100), voice_duck: bool = Query(True), authorization: str = Header(None)):
     from emergentintegrations.llm.openai import OpenAISpeechToText
@@ -5738,7 +5739,7 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
         return {"status": "processing", "message": "Already processing. Please wait..."}
     
     import time as _time
-    queue_status[project_id] = {"position": 0, "status": "processing", "step": "starting", "progress": 0, "total": 3, "started_at": _time.time()}
+    queue_status[project_id] = {"position": 0, "status": "processing", "step": "starting", "progress": 0, "total": 2, "started_at": _time.time()}
     
     auth_header = f"Bearer {authorization.split('Bearer ')[-1] if 'Bearer ' in (authorization or '') else authorization}"
     
@@ -5747,7 +5748,7 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
         try:
             # Step 1: Transcribe (if not done)
             if project.get("status") in ["created", "uploaded"]:
-                queue_status[project_id].update({"step": "transcribing", "progress": 0, "total": 3})
+                queue_status[project_id].update({"step": "transcribing", "progress": 0, "total": 2})
                 await db.projects.update_one(
                     {"project_id": project_id},
                     {"$set": {"status": "transcribing", "updated_at": datetime.now(timezone.utc).isoformat()}}
@@ -5757,17 +5758,58 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
             
             # Step 2: Translate (if not done)
             if project.get("status") == "transcribed":
-                queue_status[project_id].update({"step": "translating", "progress": 1, "total": 3})
+                queue_status[project_id].update({"step": "translating", "progress": 1, "total": 2})
                 await translate_segments(project_id, target_language=target_language, authorization=auth_header)
                 project = await db.projects.find_one({"project_id": project_id}, {"_id": 0})
-            
-            # Step 3: Generate audio (if not done)
+
+            # Step 3: Auto-assign every detected actor to VoxCPM clone + extract a
+            # clean 5-second reference clip from each actor's longest segment so
+            # the user can click "Combine" right away without manually picking
+            # voices or uploading reference audio.
             if project.get("status") == "translated":
-                queue_status[project_id].update({"step": "generating_audio", "progress": 2, "total": 3})
-                segments = project.get("segments", [])
-                await _generate_audio_sync(project_id, project, segments, speed, user, bg_volume, voice_volume, voice_duck)
-                project = await db.projects.find_one({"project_id": project_id}, {"_id": 0})
-            
+                queue_status[project_id].update({"step": "preparing_voxcpm", "progress": 2, "total": 2})
+                try:
+                    actors = list(project.get("actors", []))
+                    segments = project.get("segments", [])
+                    changed = False
+                    for actor in actors:
+                        if actor.get("tts_provider") and actor.get("voxcpm_reference_audio"):
+                            continue
+                        actor["tts_provider"] = "voxcpm"
+                        # Build a default style instruction based on gender so the
+                        # voice still sounds reasonable if the auto-extracted clip
+                        # is too noisy to clone from.
+                        if not actor.get("voxcpm_instruction"):
+                            gender = actor.get("gender", "female")
+                            age = actor.get("age_category") or "adult"
+                            actor["voxcpm_instruction"] = (
+                                f"A {age} {'male' if gender == 'male' else 'female'} voice"
+                            )
+                        actor["voxcpm_cfg"] = actor.get("voxcpm_cfg", 2.0)
+                        try:
+                            ref_path = await ensure_actor_voxcpm_reference(project, actor, segments)
+                            if ref_path:
+                                # Store as a path relative to LOCAL_STORAGE_DIR (same
+                                # convention as voxcpm uploads) so the synth code can
+                                # resolve it on the next Combine.
+                                rel = str(Path(ref_path).relative_to(LOCAL_STORAGE_DIR)) if str(ref_path).startswith(str(LOCAL_STORAGE_DIR)) else ref_path
+                                actor["voxcpm_reference_audio"] = rel
+                        except Exception as ref_err:
+                            logger.warning(f"Auto VoxCPM reference extraction failed for actor {actor.get('id')}: {ref_err}")
+                        changed = True
+                    if changed:
+                        await db.projects.update_one(
+                            {"project_id": project_id},
+                            {"$set": {"actors": actors, "updated_at": datetime.now(timezone.utc).isoformat()}}
+                        )
+                    # Mark as ready for the user to Combine (no audio generated yet)
+                    await db.projects.update_one(
+                        {"project_id": project_id},
+                        {"$set": {"status": "translated", "updated_at": datetime.now(timezone.utc).isoformat()}}
+                    )
+                except Exception as prep_err:
+                    logger.warning(f"VoxCPM auto-prep failed (continuing — user can still Combine): {prep_err}")
+
             queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}
             
         except Exception as e:
@@ -5779,7 +5821,7 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
             )
     
     asyncio.create_task(_auto_process_background())
-    return {"status": "processing", "message": "Auto-processing started. Detecting speakers, translating, generating audio..."}
+    return {"status": "processing", "message": "Auto-processing started. Detecting speakers + translating + preparing VoxCPM clones..."}
 
 # ============================================================
 # TOOLS API ENDPOINTS (standalone video/audio tools)
