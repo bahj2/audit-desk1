@@ -621,9 +621,10 @@ _pyannote_pipeline = None
 _pyannote_failed = False  # remember a hard failure so we don't retry every run
 
 def get_pyannote_pipeline():
-    """Lazy-load pyannote.audio speaker-diarization-3.1 pipeline.
-    Requires HF_TOKEN with access to gated models pyannote/speaker-diarization-3.1
-    and pyannote/segmentation-3.0. Returns None if unavailable."""
+    """Lazy-load pyannote.audio 4.x speaker-diarization-community-1 pipeline.
+    Requires HF_TOKEN with access to the gated model
+    pyannote/speaker-diarization-community-1 (self-contained: bundles
+    segmentation + embedding + PLDA). Returns None if unavailable."""
     global _pyannote_pipeline, _pyannote_failed
     if _pyannote_failed:
         return None
@@ -632,13 +633,13 @@ def get_pyannote_pipeline():
             import torch
             from pyannote.audio import Pipeline
             _pyannote_pipeline = Pipeline.from_pretrained(
-                "pyannote/speaker-diarization-3.1", token=HF_TOKEN
+                "pyannote/speaker-diarization-community-1", token=HF_TOKEN
             )
             if _pyannote_pipeline is None:
                 raise RuntimeError("Pipeline.from_pretrained returned None (gated terms not accepted?)")
             if torch.cuda.is_available():
                 _pyannote_pipeline.to(torch.device("cuda"))
-            logger.info("pyannote.audio speaker-diarization-3.1 pipeline loaded")
+            logger.info("pyannote.audio speaker-diarization-community-1 pipeline loaded")
         except Exception as e:
             _pyannote_failed = True
             logger.warning(f"pyannote pipeline unavailable ({e}) — will use SpeechBrain instead")
@@ -717,7 +718,7 @@ def assign_gender_by_pitch(audio_path: str, segments: list) -> list:
 
 
 def detect_speakers_pyannote(audio_path: str, segments: list) -> list:
-    """Strong speaker diarization via pyannote.audio 3.1.
+    """Strong speaker diarization via pyannote.audio (community-1).
     Assigns SPEAKER_XX to each segment by max temporal overlap with diarization
     turns, then detects gender by pitch. Raises on failure so the caller falls
     back to SpeechBrain."""
