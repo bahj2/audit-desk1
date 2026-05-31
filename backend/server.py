@@ -32,6 +32,10 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
+# Disable pyannote.audio telemetry (avoids a network phone-home + a torchcodec
+# get_duration call we don't need; we feed pyannote in-memory waveforms).
+os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "false")
+
 EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY')
 CAMB_API_KEY = os.environ.get('CAMB_API_KEY')
 GOOGLE_CLOUD_TTS_API_KEY = os.environ.get('GOOGLE_CLOUD_TTS_API_KEY')
@@ -726,8 +730,19 @@ def detect_speakers_pyannote(audio_path: str, segments: list) -> list:
     if pipeline is None:
         raise RuntimeError("pyannote pipeline unavailable")
 
-    diarization = pipeline(audio_path)
-    turns = [(t.start, t.end, spk) for t, _, spk in diarization.itertracks(yield_label=True)]
+    # Load audio ourselves and pass a {waveform, sample_rate} dict — this bypasses
+    # pyannote 4.x's torchcodec audio decoder (which needs CUDA/ffmpeg shared libs
+    # not present in this CPU container).
+    import soundfile as sf
+    import torch as _torch
+    wav_np, sr = sf.read(audio_path)
+    wav = _torch.from_numpy(wav_np).float()
+    wav = wav.unsqueeze(0) if wav.ndim == 1 else wav.T  # (channel, time)
+
+    diar_out = pipeline({"waveform": wav, "sample_rate": sr})
+    # pyannote 4.x community-1 returns a DiarizeOutput; the Annotation is on .speaker_diarization
+    annotation = getattr(diar_out, "speaker_diarization", diar_out)
+    turns = [(t.start, t.end, spk) for t, _, spk in annotation.itertracks(yield_label=True)]
     if not turns:
         raise RuntimeError("pyannote returned no speaker turns")
 
