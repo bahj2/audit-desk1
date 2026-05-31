@@ -616,6 +616,156 @@ def detect_speakers_audio(audio_path: str, segments: list) -> list:
     return segments
 
 
+# --- pyannote.audio 3.1 Speaker Diarization (strong/accurate) ---
+_pyannote_pipeline = None
+_pyannote_failed = False  # remember a hard failure so we don't retry every run
+
+def get_pyannote_pipeline():
+    """Lazy-load pyannote.audio speaker-diarization-3.1 pipeline.
+    Requires HF_TOKEN with access to gated models pyannote/speaker-diarization-3.1
+    and pyannote/segmentation-3.0. Returns None if unavailable."""
+    global _pyannote_pipeline, _pyannote_failed
+    if _pyannote_failed:
+        return None
+    if _pyannote_pipeline is None:
+        try:
+            import torch
+            from pyannote.audio import Pipeline
+            _pyannote_pipeline = Pipeline.from_pretrained(
+                "pyannote/speaker-diarization-3.1", token=HF_TOKEN
+            )
+            if _pyannote_pipeline is None:
+                raise RuntimeError("Pipeline.from_pretrained returned None (gated terms not accepted?)")
+            if torch.cuda.is_available():
+                _pyannote_pipeline.to(torch.device("cuda"))
+            logger.info("pyannote.audio speaker-diarization-3.1 pipeline loaded")
+        except Exception as e:
+            _pyannote_failed = True
+            logger.warning(f"pyannote pipeline unavailable ({e}) — will use SpeechBrain instead")
+            return None
+    return _pyannote_pipeline
+
+
+def assign_gender_by_pitch(audio_path: str, segments: list) -> list:
+    """Detect gender per speaker using autocorrelation F0 (median pitch).
+    Mutates segments in place: sets gender, voice, pitch_hz, pitch_confidence.
+    Shared by both the pyannote and SpeechBrain detection paths."""
+    import numpy as np
+    import wave
+    try:
+        with wave.open(audio_path, 'r') as wf:
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+            all_samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    except Exception as e:
+        logger.warning(f"gender-by-pitch: cannot read {audio_path}: {e}")
+        for seg in segments:
+            seg.setdefault("gender", "female")
+            seg.setdefault("voice", "sophea")
+        return segments
+
+    pitches = []
+    for seg in segments:
+        chunk = all_samples[int(seg["start"] * sr):int(seg["end"] * sr)]
+        frame_len = len(chunk)
+        if frame_len < int(sr * 0.1):
+            pitches.append(None); continue
+        min_lag = int(sr / 300); max_lag = min(int(sr / 70), frame_len - 1)
+        if min_lag >= max_lag:
+            pitches.append(None); continue
+        chunk_norm = chunk - np.mean(chunk)
+        energy = np.sum(chunk_norm ** 2)
+        if energy < 1e-6:
+            pitches.append(None); continue
+        best_lag, best_corr = min_lag, -1
+        for lag in range(min_lag, max_lag):
+            corr = np.sum(chunk_norm[:frame_len - lag] * chunk_norm[lag:]) / energy
+            if corr > best_corr:
+                best_corr = corr; best_lag = lag
+        pitches.append(sr / best_lag if best_corr > 0.3 else None)
+
+    speaker_pitches = {}
+    for i, seg in enumerate(segments):
+        if pitches[i] is not None:
+            speaker_pitches.setdefault(seg["speaker"], []).append(pitches[i])
+
+    speaker_gender, speaker_pitch_info = {}, {}
+    for spk, plist in speaker_pitches.items():
+        if not plist:
+            continue
+        sorted_p = sorted(plist); n = len(sorted_p)
+        median_pitch = sorted_p[n // 2] if n % 2 == 1 else (sorted_p[n // 2 - 1] + sorted_p[n // 2]) / 2
+        if 150 <= median_pitch <= 180:
+            band = "uncertain"
+        elif median_pitch < 150:
+            band = "high_confidence_male"
+        else:
+            band = "high_confidence_female"
+        speaker_gender[spk] = "male" if median_pitch < 165 else "female"
+        speaker_pitch_info[spk] = (median_pitch, band)
+        logger.info(f"{spk}: median pitch={median_pitch:.0f}Hz (n={n}, {band}) -> {speaker_gender[spk]}")
+
+    for seg in segments:
+        gender = speaker_gender.get(seg["speaker"], "female")
+        seg["gender"] = gender
+        seg["voice"] = "dara" if gender == "male" else "sophea"
+        info = speaker_pitch_info.get(seg["speaker"])
+        if info:
+            seg["pitch_hz"] = round(info[0], 1)
+            seg["pitch_confidence"] = info[1]
+    return segments
+
+
+def detect_speakers_pyannote(audio_path: str, segments: list) -> list:
+    """Strong speaker diarization via pyannote.audio 3.1.
+    Assigns SPEAKER_XX to each segment by max temporal overlap with diarization
+    turns, then detects gender by pitch. Raises on failure so the caller falls
+    back to SpeechBrain."""
+    pipeline = get_pyannote_pipeline()
+    if pipeline is None:
+        raise RuntimeError("pyannote pipeline unavailable")
+
+    diarization = pipeline(audio_path)
+    turns = [(t.start, t.end, spk) for t, _, spk in diarization.itertracks(yield_label=True)]
+    if not turns:
+        raise RuntimeError("pyannote returned no speaker turns")
+
+    # Map raw pyannote labels -> SPEAKER_00, SPEAKER_01 ... by first appearance
+    label_map = {}
+    next_id = 0
+    for st, en, spk in sorted(turns, key=lambda t: t[0]):
+        if spk not in label_map:
+            label_map[spk] = f"SPEAKER_{str(next_id).zfill(2)}"
+            next_id += 1
+
+    # Assign each Whisper segment to the speaker with the most overlap
+    for seg in segments:
+        s, e = seg.get("start", 0), seg.get("end", 0)
+        best_spk, best_overlap = None, 0.0
+        for st, en, spk in turns:
+            ov = max(0.0, min(e, en) - max(s, st))
+            if ov > best_overlap:
+                best_overlap = ov; best_spk = spk
+        seg["speaker"] = label_map.get(best_spk, "SPEAKER_00") if best_spk else "SPEAKER_00"
+
+    n_speakers = len(set(s["speaker"] for s in segments))
+    logger.info(f"pyannote: {len(label_map)} speakers diarized -> {n_speakers} mapped onto {len(segments)} segments")
+
+    assign_gender_by_pitch(audio_path, segments)
+    return segments
+
+
+def detect_speakers(audio_path: str, segments: list) -> list:
+    """Primary speaker detection: pyannote.audio 3.1 (strong) with automatic
+    fallback to SpeechBrain ECAPA + clustering if pyannote is unavailable."""
+    try:
+        return detect_speakers_pyannote(audio_path, segments)
+    except Exception as e:
+        logger.warning(f"pyannote diarization failed ({e}) — falling back to SpeechBrain ECAPA")
+        return detect_speakers_audio(audio_path, segments)
+
+
+
 
 # --- Extracted helpers for generate_audio_segments ---
 
@@ -2338,12 +2488,12 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
             if segments:
                 try:
                     segments = await asyncio.get_event_loop().run_in_executor(
-                        None, lambda: detect_speakers_audio(audio_path, segments)
+                        None, lambda: detect_speakers(audio_path, segments)
                     )
                     unique_speakers = set(s["speaker"] for s in segments)
-                    logger.info(f"SpeechBrain detected {len(unique_speakers)} unique speakers: {unique_speakers}")
+                    logger.info(f"Speaker detection found {len(unique_speakers)} unique speakers: {unique_speakers}")
                 except Exception as e:
-                    logger.warning(f"SpeechBrain speaker detection failed, using fallback: {e}")
+                    logger.warning(f"Speaker detection failed, using fallback: {e}")
                     segments = apply_fallback_speakers(segments)
 
             actors = build_actors_from_segments(segments)
