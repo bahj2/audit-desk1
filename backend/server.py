@@ -3255,7 +3255,7 @@ async def preview_tts(project_id: str, req: PreviewRequest, authorization: str =
 # Generate timestamp-aligned audio
 
 # ── Async regenerate job store ────────────────────────────────────────────
-# Long-running VoxCPM cloning (especially Khmer via Kremon96/VoxCPM2 on CPU)
+# Long-running VoxCPM cloning (openbmb/VoxCPM-Demo on HF ZeroGPU)
 # can take 60–120 s, exceeding the 60 s default Kubernetes ingress timeout.
 # We expose an async variant that starts the job in a background task and
 # lets the frontend poll for completion, sidestepping the proxy timeout.
@@ -5462,50 +5462,12 @@ async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: li
 
 async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_audio_path: str = None, cfg_value: float = 2.0) -> bytes:
     """Generate speech using VoxCPM2.
-    Priority: 1) Self-hosted GPU server (VOXCPM_SERVER_URL) 2) HuggingFace Space API.
+    Uses ONLY the openbmb/VoxCPM-Demo HuggingFace Space (per user preference).
     Returns WAV bytes (48kHz)."""
-    import httpx
-
-    # ── Method 1: Self-hosted GPU server (fast, reliable) ──
-    if VOXCPM_SERVER_URL:
-        # Quick TCP probe so we don't waste 120s when the server is offline.
-        import socket
-        from urllib.parse import urlparse
-        p = urlparse(VOXCPM_SERVER_URL)
-        host = p.hostname
-        port = p.port or (443 if p.scheme == "https" else 80)
-        server_alive = False
-        try:
-            with socket.create_connection((host, port), timeout=3):
-                server_alive = True
-        except Exception as _e:
-            logger.info(f"VoxCPM2 self-hosted server {host}:{port} unreachable ({_e}) — using HF Space fallback")
-        if server_alive:
-            for attempt in range(2):
-                try:
-                    async with httpx.AsyncClient(timeout=120.0) as client:
-                        form_data = {"text": text, "control_instruction": control_instruction or "", "cfg_value": str(cfg_value)}
-                        files = {}
-                        if reference_audio_path and os.path.exists(reference_audio_path):
-                            files["reference_audio"] = ("ref.wav", open(reference_audio_path, "rb"), "audio/wav")
-                        r = await client.post(f"{VOXCPM_SERVER_URL}/generate", data=form_data, files=files if files else None)
-                        if r.status_code == 200:
-                            logger.info(f"VoxCPM2 (self-hosted) generated {len(r.content)} bytes for: {text[:50]}...")
-                            return r.content
-                        logger.warning(f"VoxCPM2 server returned {r.status_code}: {r.text[:100]}")
-                except Exception as e:
-                    logger.warning(f"VoxCPM2 server attempt {attempt+1}/2 failed: {str(e)[:100]}")
-                    if attempt < 1:
-                        await asyncio.sleep(2)
-
-    # ── Method 2: HuggingFace Space API (free, but unstable) ──
+    # ── openbmb/VoxCPM-Demo HuggingFace Space — the ONLY voice-clone backend ──
     from gradio_client import Client as GradioClient, handle_file
     ref_input = handle_file(reference_audio_path) if reference_audio_path and os.path.exists(reference_audio_path) else None
 
-    # Detect Khmer text — used later to decide how many retries to give the slow
-    # Kremon96 fallback. The user explicitly wants openbmb/VoxCPM-Demo used as
-    # the primary path for ALL languages including Khmer (faster on GPU).
-    is_khmer = any('\u1780' <= ch <= '\u17FF' for ch in (text or ""))
     last_err = ""
     # Try denoise=True first (best quality on noisy refs); if the Space's
     # internal enhancer rejects the clip, retry with denoise=False on the
@@ -5542,65 +5504,17 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
             if attempt < 2:
                 await asyncio.sleep(3 + attempt * 5)
     # Friendly message for ZeroGPU quota exhaustion
-    primary_quota_exhausted = ("ZeroGPU quota" in last_err) or ("exceeded your Pro" in last_err)
-
-    # ── Method 3: Alternate HuggingFace Space (Kremon96/VoxCPM2) — clone-only, slow but free ──
-    # Used when the primary Space is rate-limited or down. Reference audio is REQUIRED here.
-    # For Khmer text this is the PRIMARY path (per user preference).
-    if reference_audio_path and os.path.exists(reference_audio_path):
-        alt_last_err = ""
-        max_alt_attempts = 3 if is_khmer else 2  # extra retry for Khmer since this is the only path
-        for attempt in range(max_alt_attempts):
-            try:
-                logger.info(f"Trying alternate HF Space Kremon96/VoxCPM2 (attempt {attempt+1}/{max_alt_attempts}){' [Khmer]' if is_khmer else ''} — this can be slow…")
-                client = GradioClient("Kremon96/VoxCPM2", verbose=False, token=HF_TOKEN) if HF_TOKEN else GradioClient("Kremon96/VoxCPM2", verbose=False)
-                # Wrap blocking gradio call so the long wait doesn't freeze the event loop
-                # and so we can apply our own generous per-attempt timeout (10 min).
-                def _alt_call():
-                    return client.predict(
-                        reference_audio=handle_file(reference_audio_path),
-                        target_text=text,
-                        api_name="/generate",
-                    )
-                result = await asyncio.wait_for(asyncio.to_thread(_alt_call), timeout=600.0)
-                # This Space returns a tuple (audio_filepath, markdown, whisper_text)
-                audio_path_out = None
-                if isinstance(result, (tuple, list)) and len(result) >= 1:
-                    audio_path_out = result[0]
-                elif isinstance(result, str):
-                    audio_path_out = result
-                if audio_path_out and isinstance(audio_path_out, str) and os.path.exists(audio_path_out):
-                    with open(audio_path_out, "rb") as f:
-                        audio_bytes = f.read()
-                    try:
-                        os.unlink(audio_path_out)
-                    except Exception:
-                        pass
-                    logger.info(f"VoxCPM2 (alt HF Kremon96) generated {len(audio_bytes)} bytes for: {text[:50]}...")
-                    return audio_bytes
-                raise Exception(f"Alternate Space returned unexpected result: {result}")
-            except asyncio.TimeoutError:
-                alt_last_err = "alt Space timeout after 10 minutes"
-                logger.warning(f"Alt HF Space attempt {attempt+1}/{max_alt_attempts} timed out (>10 min)")
-            except Exception as e:
-                alt_last_err = str(e)[:200]
-                logger.warning(f"Alt HF Space attempt {attempt+1}/{max_alt_attempts} failed: {alt_last_err}")
-            if attempt < max_alt_attempts - 1:
-                await asyncio.sleep(3)
-        # All alt attempts failed — fall through to error below, but include both errors
-        last_err = f"primary: {last_err} | alternate(Kremon96): {alt_last_err}"
-        primary_quota_exhausted = primary_quota_exhausted and ("ZeroGPU quota" in alt_last_err or "exceeded your Pro" in alt_last_err or "timeout" in alt_last_err.lower())
-
-    if primary_quota_exhausted:
+    quota_exhausted = ("ZeroGPU quota" in last_err) or ("exceeded your Pro" in last_err)
+    if quota_exhausted:
         raise HTTPException(
             status_code=429,
             detail=(
-                "VoxCPM2 daily quota exhausted on HuggingFace ZeroGPU (both primary and alternate Spaces). "
-                "Please retry in ~24h, set up the self-hosted GPU server (VOXCPM_SERVER_URL), "
-                f"or add ZeroGPU credits at huggingface.co/settings/billing. Raw: {last_err}"
+                "VoxCPM2 daily quota exhausted on HuggingFace ZeroGPU (openbmb/VoxCPM-Demo). "
+                "Please retry in ~24h or add ZeroGPU credits at huggingface.co/settings/billing. "
+                f"Raw: {last_err}"
             ),
         )
-    raise HTTPException(status_code=502, detail=f"VoxCPM2 failed. Self-hosted server and HuggingFace Spaces (primary + alternate) all unavailable. Last error: {last_err}")
+    raise HTTPException(status_code=502, detail=f"VoxCPM2 (openbmb/VoxCPM-Demo) failed. Last error: {last_err}")
 
 
 class VoxCPMPreviewRequest(BaseModel):
