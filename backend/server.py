@@ -721,28 +721,71 @@ def assign_gender_by_pitch(audio_path: str, segments: list) -> list:
     return segments
 
 
-def detect_speakers_pyannote(audio_path: str, segments: list) -> list:
-    """Strong speaker diarization via pyannote.audio (community-1).
-    Assigns SPEAKER_XX to each segment by max temporal overlap with diarization
-    turns, then detects gender by pitch. Raises on failure so the caller falls
-    back to SpeechBrain."""
+def _diarize_turns_colab(audio_path: str):
+    """Run pyannote diarization on the Colab GPU helper (/diarize endpoint).
+    Returns list of (start, end, raw_speaker_label), or None if unavailable so
+    the caller falls back to local CPU pyannote."""
+    if not COLAB_GPU_URL:
+        return None
+    try:
+        import requests, time as _t, concurrent.futures
+        t0 = _t.time()
+
+        def _call():
+            with open(audio_path, "rb") as fh:
+                headers = {"ngrok-skip-browser-warning": "1"}
+                if COLAB_GPU_SECRET:
+                    headers["X-Voxidub-Secret"] = COLAB_GPU_SECRET
+                return requests.post(
+                    f"{COLAB_GPU_URL}/diarize",
+                    files={"file": (os.path.basename(audio_path), fh, "application/octet-stream")},
+                    headers=headers,
+                    timeout=600,
+                )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            r = ex.submit(_call).result(timeout=620)
+        if r.status_code == 200:
+            data = r.json()
+            turns = [(float(t["start"]), float(t["end"]), str(t["speaker"])) for t in data.get("turns", [])]
+            if turns:
+                logger.info(f"pyannote diarization (Colab GPU): {len(turns)} turns in {_t.time()-t0:.1f}s wall, {data.get('seconds','?')}s GPU")
+                return turns
+            logger.info("Colab /diarize returned 0 turns — using local pyannote")
+        else:
+            logger.info(f"Colab /diarize returned {r.status_code} (likely old notebook) — using local pyannote")
+    except Exception as e:
+        logger.info(f"Colab /diarize unavailable ({e}) — using local pyannote")
+    return None
+
+
+def _diarize_turns_local(audio_path: str):
+    """Run pyannote diarization locally on CPU. Returns list of
+    (start, end, raw_speaker_label). Raises if pyannote is unavailable.
+    Feeds an in-memory {waveform, sample_rate} dict to bypass torchcodec."""
     pipeline = get_pyannote_pipeline()
     if pipeline is None:
         raise RuntimeError("pyannote pipeline unavailable")
-
-    # Load audio ourselves and pass a {waveform, sample_rate} dict — this bypasses
-    # pyannote 4.x's torchcodec audio decoder (which needs CUDA/ffmpeg shared libs
-    # not present in this CPU container).
     import soundfile as sf
     import torch as _torch
     wav_np, sr = sf.read(audio_path)
     wav = _torch.from_numpy(wav_np).float()
     wav = wav.unsqueeze(0) if wav.ndim == 1 else wav.T  # (channel, time)
-
     diar_out = pipeline({"waveform": wav, "sample_rate": sr})
-    # pyannote 4.x community-1 returns a DiarizeOutput; the Annotation is on .speaker_diarization
     annotation = getattr(diar_out, "speaker_diarization", diar_out)
-    turns = [(t.start, t.end, spk) for t, _, spk in annotation.itertracks(yield_label=True)]
+    return [(t.start, t.end, spk) for t, _, spk in annotation.itertracks(yield_label=True)]
+
+
+
+def detect_speakers_pyannote(audio_path: str, segments: list) -> list:
+    """Strong speaker diarization via pyannote.audio (community-1).
+    Assigns SPEAKER_XX to each segment by max temporal overlap with diarization
+    turns, then detects gender by pitch. Raises on failure so the caller falls
+    back to SpeechBrain."""
+    # Get diarization turns — Colab GPU first (fast), then local CPU pyannote.
+    turns = _diarize_turns_colab(audio_path)
+    if not turns:
+        turns = _diarize_turns_local(audio_path)
     if not turns:
         raise RuntimeError("pyannote returned no speaker turns")
 
