@@ -710,7 +710,48 @@ def mix_audio_timeline(segment_audio_pairs: list, segments: list, total_duration
 def extract_vocals_for_transcription(audio_path: str) -> str:
     """Use Demucs AI to extract ONLY vocals from audio (remove music/sfx/noise).
     Returns path to cleaned vocals WAV file (16kHz mono for Whisper).
+    Tries the Colab GPU helper first (much faster); falls back to local CPU Demucs.
     If Demucs fails, returns the original audio_path unchanged."""
+    vocals_path = audio_path.replace(".wav", "_vocals.wav")
+
+    # ── Fast path: offload to Colab GPU (same /separate helper as background) ──
+    # Needs an updated Colab notebook that honours stem=vocals and stamps the
+    # X-Voxidub-Stem response header. If the running Colab is the OLD version it
+    # won't send that header, so we ignore its (background) output and fall back
+    # to local CPU — guaranteeing no transcription-quality regression.
+    if COLAB_GPU_URL:
+        try:
+            import requests, time as _t, concurrent.futures
+            t0 = _t.time()
+            logger.info(f"Demucs vocals: offloading to Colab GPU at {COLAB_GPU_URL[:50]}…")
+
+            def _call_colab_vocals():
+                with open(audio_path, "rb") as fh:
+                    headers = {"ngrok-skip-browser-warning": "1"}
+                    if COLAB_GPU_SECRET:
+                        headers["X-Voxidub-Secret"] = COLAB_GPU_SECRET
+                    return requests.post(
+                        f"{COLAB_GPU_URL}/separate",
+                        params={"stem": "vocals", "sr": "16000"},
+                        files={"file": (os.path.basename(audio_path), fh, "application/octet-stream")},
+                        headers=headers,
+                        timeout=600,
+                    )
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                r = ex.submit(_call_colab_vocals).result(timeout=620)
+            if r.status_code == 200 and r.content and r.headers.get("X-Voxidub-Stem") == "vocals":
+                with open(vocals_path, "wb") as f:
+                    f.write(r.content)
+                if os.path.exists(vocals_path) and os.path.getsize(vocals_path) > 1000:
+                    gpu_secs = r.headers.get("X-Voxidub-Seconds", "?")
+                    logger.info(f"Demucs vocals (Colab GPU): {len(r.content)/1024:.0f} KB in {_t.time()-t0:.1f}s wall, {gpu_secs}s GPU")
+                    return vocals_path
+            logger.warning("Colab GPU vocals unavailable (old notebook or bad response) — falling back to local CPU Demucs")
+        except Exception as e:
+            logger.warning(f"Colab GPU vocals unreachable ({e}) — falling back to local CPU Demucs")
+
+    # ── Fallback: local CPU Demucs ──
     try:
         import torch
         import soundfile as sf

@@ -66,6 +66,11 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] **Auto-process now stops at Translate (skips audio generation)** — `/api/projects/{id}/auto-process` runs Detect → Translate → auto-assigns every detected actor to VoxCPM clone (with auto-extracted reference clip) and stops at `status=translated`. User clicks **Combine** when ready to render with VoxCPM. Button relabelled `Auto Process (Detect → Translate)`. Frontend polling now waits for `translated` instead of `audio_ready`.
 - [x] **Colab GPU offload for Demucs** — created `/app/colab/voxidub_gpu.ipynb` (FastAPI + Demucs on Colab T4, exposed via ngrok). Backend `extract_background_audio()` tries `COLAB_GPU_URL/separate` first → falls back to local CPU on any error. New `/api/colab-status` endpoint shows connection state. Setup docs in `/app/colab/README.md`. Drop-in: setting `COLAB_GPU_URL` in `.env` makes Demucs ~8× faster (60s audio: 50s CPU → 6s GPU).
 
+### Session 2026-05-31:
+- [x] **VoxCPM cloning simplified to ONE backend** — `synthesize_voxcpm()` now uses ONLY `openbmb/VoxCPM-Demo` (HF ZeroGPU) for ALL languages incl. Khmer. Removed self-hosted server path (`VOXCPM_SERVER_URL`, was down) and `Kremon96/VoxCPM2` fallback. Verified end-to-end on a 10:45 / 6-speaker Khmer dub (54 batch TTS + many regens, 0 failures, 0 quota errors).
+- [x] **Pre-transcription Demucs now offloads to Colab GPU** — `extract_vocals_for_transcription()` POSTs to `COLAB_GPU_URL/separate?stem=vocals&sr=16000` first, falls back to local CPU. Guarded by `X-Voxidub-Stem: vocals` response header so an OLD (un-redeployed) Colab can't feed background audio to Whisper. Cuts the ~10-min CPU vocal-extraction step to ~1 min. **REQUIRES re-running the updated `/app/colab/voxidub_gpu.ipynb` on Colab** (now supports `stem` + `sr` params, backward-compatible default = no_vocals/24000).
+
+
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project
 - License API: POST /api/license/check, /activate, /generate
