@@ -78,6 +78,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] **Re-processed stuck project `proj_829ccf99d2f2`** end-to-end (Chinese→Khmer, 15 segs, 2 VoxCPM clones, bg-music mix) → final dubbed MP4 rendered (status `completed`).
 - [x] **Colab GPU keep-alive** — new `colab_keepalive_loop()` pings `COLAB_GPU_URL/health` every 60s (env `COLAB_KEEPALIVE_SECONDS`) so the free Colab kernel never goes idle. Removes the ~100s cold-start: verified warm `/separate` dropped from **104s → 3.6s** (GPU itself is only 0.8s). State exposed via `/api/colab-status` → `keepalive`.
 - Note: Colab `/separate?stem=vocals` still falls back to CPU because the *running* Colab is an older notebook (no `X-Voxidub-Stem` header) — user should re-run the updated `/app/colab/voxidub_gpu.ipynb`.
+- [x] **Lip-sync (Wav2Lip on Colab GPU)** — regenerated `/app/colab/voxidub_gpu.ipynb` to add Wav2Lip setup + `/lipsync` endpoint (alongside `/separate`+`/diarize`, one GPU/one tunnel). Backend `POST /api/projects/{id}/lipsync` sends original video + dubbed audio → Colab Wav2Lip → saves `lipsync_video_path` (separate `lipsync_status` field, doesn't touch main `status`). Frontend Editor: pink "👄 Lip-Sync" button after Combine (shows when `dubbed_video_path` exists) + `lipSync()` poller. Verified: 400 validation + graceful `lipsync_status=error` on failure. **Requires user to re-run the updated notebook** (running Colab is still the old one).
 
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project
