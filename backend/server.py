@@ -58,6 +58,19 @@ LOCAL_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 COLAB_GPU_URL = os.environ.get("COLAB_GPU_URL", "").rstrip("/") or None
 COLAB_GPU_SECRET = os.environ.get("COLAB_GPU_SECRET", "") or None
 
+# Colab Free parks idle kernels, so the FIRST GPU request after a few idle
+# minutes pays a ~100s cold-start (verified: cold=104s vs warm=3s, GPU itself
+# is only ~0.8s). A lightweight /health ping every 60s keeps the Colab kernel
+# + ngrok tunnel active so real Demucs/diarize requests stay ~3-8s.
+COLAB_KEEPALIVE_SECONDS = int(os.environ.get("COLAB_KEEPALIVE_SECONDS", "60"))
+_colab_keepalive = {
+    "enabled": False,
+    "last_ping_at": None,
+    "last_ok": None,
+    "consecutive_failures": 0,
+    "interval_s": COLAB_KEEPALIVE_SECONDS,
+}
+
 # Background task queue
 processing_queue = asyncio.Queue()
 queue_status = {}  # project_id -> {"position": int, "status": str, "step": str, "progress": int, "total": int, "started_at": float}
@@ -5193,10 +5206,10 @@ async def colab_status():
         r = requests.get(f"{COLAB_GPU_URL}/health", headers=headers, timeout=5)
         if r.status_code == 200:
             data = r.json()
-            return {"configured": True, "connected": True, "device": data.get("device"), "gpu": data.get("gpu"), "url": COLAB_GPU_URL}
-        return {"configured": True, "connected": False, "error": f"HTTP {r.status_code}"}
+            return {"configured": True, "connected": True, "device": data.get("device"), "gpu": data.get("gpu"), "url": COLAB_GPU_URL, "keepalive": _colab_keepalive}
+        return {"configured": True, "connected": False, "error": f"HTTP {r.status_code}", "keepalive": _colab_keepalive}
     except Exception as e:
-        return {"configured": True, "connected": False, "error": str(e)[:120]}
+        return {"configured": True, "connected": False, "error": str(e)[:120], "keepalive": _colab_keepalive}
 
 
 @api_router.get("/edge-voices")
@@ -6533,6 +6546,41 @@ if os.path.isdir(FRONTEND_BUILD):
 
     app.mount("/", StaticFiles(directory=FRONTEND_BUILD, html=True), name="frontend")
 
+async def colab_keepalive_loop():
+    """Ping the Colab GPU helper's /health every COLAB_KEEPALIVE_SECONDS so the
+    free Colab kernel + ngrok tunnel never go idle. This removes the ~100s
+    cold-start penalty on the first Demucs/diarize request of each session."""
+    if not COLAB_GPU_URL:
+        return
+    interval = max(20, COLAB_KEEPALIVE_SECONDS)
+    _colab_keepalive["enabled"] = True
+    _colab_keepalive["interval_s"] = interval
+    headers = {"ngrok-skip-browser-warning": "1"}
+    if COLAB_GPU_SECRET:
+        headers["X-Voxidub-Secret"] = COLAB_GPU_SECRET
+    logger.info(f"Colab keep-alive started — pinging {COLAB_GPU_URL}/health every {interval}s")
+    prev_ok = None
+    async with httpx.AsyncClient(timeout=15) as ac:
+        while True:
+            try:
+                r = await ac.get(f"{COLAB_GPU_URL}/health", headers=headers)
+                ok = (r.status_code == 200)
+                _colab_keepalive["last_ping_at"] = datetime.now(timezone.utc).isoformat()
+                _colab_keepalive["last_ok"] = ok
+                _colab_keepalive["consecutive_failures"] = 0 if ok else _colab_keepalive["consecutive_failures"] + 1
+                if ok != prev_ok:
+                    logger.info(f"Colab keep-alive: {'WARM' if ok else f'DOWN (HTTP {r.status_code})'}")
+                    prev_ok = ok
+            except Exception as e:
+                _colab_keepalive["last_ping_at"] = datetime.now(timezone.utc).isoformat()
+                _colab_keepalive["last_ok"] = False
+                _colab_keepalive["consecutive_failures"] += 1
+                if prev_ok is not False:
+                    logger.info(f"Colab keep-alive: unreachable ({str(e)[:80]})")
+                    prev_ok = False
+            await asyncio.sleep(interval)
+
+
 @app.on_event("startup")
 async def startup():
     logger.info("Storage initialized (local)")
@@ -6541,6 +6589,10 @@ async def startup():
         asyncio.get_event_loop().run_in_executor(None, get_speaker_classifier)
     except Exception as e:
         logger.warning(f"SpeechBrain preload skipped (may not be available): {e}")
+    # Keep the optional Colab GPU helper warm so the first Demucs/diarize call
+    # of a session doesn't pay the ~100s cold-start penalty.
+    if COLAB_GPU_URL:
+        asyncio.create_task(colab_keepalive_loop())
     # Auto-cleanup DISABLED per user request — projects now persist forever
     # until the user manually deletes them. Old code kept for reference.
     # asyncio.create_task(auto_cleanup_old_projects())

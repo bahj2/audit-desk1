@@ -73,6 +73,12 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] **pyannote diarization Colab GPU offload** — `detect_speakers_pyannote()` now tries `COLAB_GPU_URL/diarize` first (turns JSON), then local CPU pyannote, then SpeechBrain. New helpers `_diarize_turns_colab()` / `_diarize_turns_local()`. Colab `voxidub_gpu.ipynb` updated: HF_TOKEN cell, `pyannote.audio>=4.0` install, GPU pipeline preload, `/diarize` endpoint. ✅ VERIFIED end-to-end: backend → Colab GPU diarization in ~2.8s wall / 2.3s GPU (was ~67s on CPU = ~23× faster). Note: uvicorn.run() in the Colab launch cell blocks the kernel, so the /diarize route must exist BEFORE that cell runs (added a consolidated restart cell). Old Colab → 404 → safe CPU fallback.
 
 
+### Session 2026-06-01 (Restore + Colab keep-alive):
+- [x] **Restored project after fresh-container reset** — recreated missing `backend/.env` (all keys) + `frontend/.env`, verified ML stack, services back up.
+- [x] **Re-processed stuck project `proj_829ccf99d2f2`** end-to-end (Chinese→Khmer, 15 segs, 2 VoxCPM clones, bg-music mix) → final dubbed MP4 rendered (status `completed`).
+- [x] **Colab GPU keep-alive** — new `colab_keepalive_loop()` pings `COLAB_GPU_URL/health` every 60s (env `COLAB_KEEPALIVE_SECONDS`) so the free Colab kernel never goes idle. Removes the ~100s cold-start: verified warm `/separate` dropped from **104s → 3.6s** (GPU itself is only 0.8s). State exposed via `/api/colab-status` → `keepalive`.
+- Note: Colab `/separate?stem=vocals` still falls back to CPU because the *running* Colab is an older notebook (no `X-Voxidub-Stem` header) — user should re-run the updated `/app/colab/voxidub_gpu.ipynb`.
+
 ## Desktop App (.exe)
 - `/app/desktop/` — Electron project
 - License API: POST /api/license/check, /activate, /generate
