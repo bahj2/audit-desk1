@@ -837,6 +837,109 @@ def detect_speakers(audio_path: str, segments: list) -> list:
         return detect_speakers_audio(audio_path, segments)
 
 
+def get_diarization_turns(audio_path: str):
+    """Return pyannote diarization turns [(start, end, raw_label)] — Colab GPU
+    first (fast), then local CPU pyannote. Returns [] if unavailable."""
+    try:
+        turns = _diarize_turns_colab(audio_path)
+        if not turns:
+            turns = _diarize_turns_local(audio_path)
+        return turns or []
+    except Exception as e:
+        logger.warning(f"Diarization turns unavailable: {e}")
+        return []
+
+
+def _dominant_speaker(s, e, turns):
+    """Raw speaker label with the most temporal overlap with [s, e]."""
+    best_spk, best_ov = None, 0.0
+    for st, en, spk in turns:
+        ov = max(0.0, min(e, en) - max(s, st))
+        if ov > best_ov:
+            best_ov, best_spk = ov, spk
+    return best_spk
+
+
+def merge_whisper_segments_speaker_aware(raw_segments: list, turns: list) -> list:
+    """Like merge_whisper_segments, but SPEAKER-AWARE: assigns each raw Whisper
+    line its dominant diarized speaker first, then only merges neighbouring lines
+    that share the SAME speaker. This stops a quick 2-person exchange from being
+    glued into one segment (which would then be voiced by a single actor)."""
+    cleaned = []
+    dropped = 0
+    for seg in raw_segments:
+        text = (seg.get('text') or '').strip()
+        if not text:
+            continue
+        if is_whisper_hallucination(text):
+            dropped += 1
+            continue
+        s, e = seg.get('start', 0), seg.get('end', 0)
+        cleaned.append({"start": s, "end": e, "text": text, "spk": _dominant_speaker(s, e, turns)})
+    if dropped:
+        logger.info(f"merge(speaker-aware): dropped {dropped} hallucinated segments")
+
+    merged = []
+    current = None
+    for seg in cleaned:
+        if current is None:
+            current = dict(seg)
+            continue
+        gap = seg["start"] - current["end"]
+        cur_len = current["end"] - current["start"]
+        same_spk = (seg["spk"] == current["spk"])
+        if same_spk and gap < 0.5 and cur_len < 5.0 and len(current["text"]) < 40:
+            current["end"] = seg["end"]
+            current["text"] += seg["text"]
+        else:
+            merged.append(current)
+            current = dict(seg)
+    if current:
+        merged.append(current)
+
+    # Map raw pyannote labels -> SPEAKER_00, SPEAKER_01 ... by first appearance
+    label_map = {}
+    nid = 0
+    for m in merged:
+        spk = m["spk"]
+        if spk is not None and spk not in label_map:
+            label_map[spk] = f"SPEAKER_{str(nid).zfill(2)}"
+            nid += 1
+    for m in merged:
+        m["speaker"] = label_map.get(m["spk"], "SPEAKER_00")
+    logger.info(f"merge(speaker-aware): {len(raw_segments)} raw -> {len(merged)} segments across {len(label_map)} speakers")
+    return merged
+
+
+def build_segments_speaker_aware(audio_path: str, raw_segments: list):
+    """Diarize FIRST, then merge only same-speaker neighbours so 2-person
+    exchanges keep 2 voices. Returns a ready segments list (speaker + gender
+    assigned) or None if diarization is unavailable (caller falls back)."""
+    turns = get_diarization_turns(audio_path)
+    if not turns:
+        return None
+    merged = merge_whisper_segments_speaker_aware(raw_segments, turns)
+    if not merged:
+        return None
+    segments = []
+    for i, seg in enumerate(merged):
+        segments.append({
+            "id": i,
+            "start": round(seg["start"], 1),
+            "end": round(seg["end"], 1),
+            "original": seg["text"],
+            "translated": "",
+            "speaker": seg.get("speaker", "SPEAKER_00"),
+            "gender": "female",
+            "voice": "sophea",
+        })
+    try:
+        assign_gender_by_pitch(audio_path, segments)
+    except Exception as e:
+        logger.warning(f"gender-by-pitch failed (keeping defaults): {e}")
+    return segments
+
+
 
 
 # --- Extracted helpers for generate_audio_segments ---
@@ -2538,35 +2641,41 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
             logger.info(f"Auto-detected language: {detected_lang} ({detected_lang_name})")
 
             raw_segments = response.segments if hasattr(response, 'segments') else []
-            
-            # Step 1: Merge short segments into natural sentences
-            merged = merge_whisper_segments(raw_segments)
-            logger.info(f"Merged {len(raw_segments)} raw segments into {len(merged)} natural segments")
-            
-            segments = []
-            for i, seg in enumerate(merged):
-                segments.append({
-                    "id": i,
-                    "start": round(seg["start"], 1),
-                    "end": round(seg["end"], 1),
-                    "original": seg["text"],
-                    "translated": "",
-                    "speaker": "SPEAKER_00",
-                    "gender": "female",
-                    "voice": "sophea"
-                })
 
-            # Step 2: Detect speakers using SpeechBrain audio analysis
-            if segments:
-                try:
-                    segments = await asyncio.get_event_loop().run_in_executor(
-                        None, lambda: detect_speakers(audio_path, segments)
-                    )
-                    unique_speakers = set(s["speaker"] for s in segments)
-                    logger.info(f"Speaker detection found {len(unique_speakers)} unique speakers: {unique_speakers}")
-                except Exception as e:
-                    logger.warning(f"Speaker detection failed, using fallback: {e}")
-                    segments = apply_fallback_speakers(segments)
+            # Step 1+2: SPEAKER-AWARE assembly — diarize first, then merge only
+            # same-speaker neighbours so a 2-person exchange keeps 2 voices
+            # (fixes "2 people but 1 voice"). Falls back to the old speaker-blind
+            # merge + SpeechBrain if diarization is unavailable.
+            segments = await asyncio.get_event_loop().run_in_executor(
+                None, lambda: build_segments_speaker_aware(audio_path, raw_segments)
+            )
+
+            if segments is None:
+                merged = merge_whisper_segments(raw_segments)
+                logger.info(f"Merged {len(raw_segments)} raw -> {len(merged)} segments (speaker-blind fallback)")
+                segments = []
+                for i, seg in enumerate(merged):
+                    segments.append({
+                        "id": i,
+                        "start": round(seg["start"], 1),
+                        "end": round(seg["end"], 1),
+                        "original": seg["text"],
+                        "translated": "",
+                        "speaker": "SPEAKER_00",
+                        "gender": "female",
+                        "voice": "sophea"
+                    })
+                if segments:
+                    try:
+                        segments = await asyncio.get_event_loop().run_in_executor(
+                            None, lambda: detect_speakers(audio_path, segments)
+                        )
+                    except Exception as e:
+                        logger.warning(f"Speaker detection failed, using fallback: {e}")
+                        segments = apply_fallback_speakers(segments)
+
+            unique_speakers = set(s["speaker"] for s in segments)
+            logger.info(f"Speaker detection found {len(unique_speakers)} unique speakers: {unique_speakers}")
 
             actors = build_actors_from_segments(segments)
 
