@@ -2067,7 +2067,7 @@ async def delete_project(project_id: str, authorization: str = Header(None)):
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     # Delete stored files (original, dubbed audio/video, background, extracted)
-    for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "bg_audio_path", "extracted_audio_path"]:
+    for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "lipsync_video_path", "bg_audio_path", "extracted_audio_path"]:
         file_path = project.get(key)
         if file_path:
             try:
@@ -2105,7 +2105,7 @@ async def delete_project(project_id: str, authorization: str = Header(None)):
             pass
     # Delete upload/video/audio folders under user path
     user_id = project.get("user_id", "")
-    for subdir in ("uploads", "video", "audio", "downloads"):
+    for subdir in ("uploads", "video", "audio", "downloads", "filmstrips"):
         user_proj_dir = LOCAL_STORAGE_DIR / APP_NAME / subdir / user_id / project_id
         if user_proj_dir.exists():
             import shutil
@@ -2131,7 +2131,7 @@ async def delete_all_projects(authorization: str = Header(None)):
     deleted = 0
     for project in projects:
         pid = project.get("project_id", "")
-        for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "bg_audio_path", "extracted_audio_path"]:
+        for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "lipsync_video_path", "bg_audio_path", "extracted_audio_path"]:
             file_path = project.get(key)
             if file_path:
                 try:
@@ -2156,7 +2156,7 @@ async def delete_all_projects(authorization: str = Header(None)):
                 shutil.rmtree(project_dir)
             except Exception:
                 pass
-        for subdir in ("uploads", "video", "audio", "downloads"):
+        for subdir in ("uploads", "video", "audio", "downloads", "filmstrips"):
             user_proj_dir = LOCAL_STORAGE_DIR / APP_NAME / subdir / user.user_id / pid
             if user_proj_dir.exists():
                 import shutil
