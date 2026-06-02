@@ -2291,6 +2291,7 @@ const Editor = () => {
               <div>
                 <WaveformTimeline
                   audioUrl={audioUrl || originalVideoUrl}
+                  filmstripUrl={project?.file_type === 'video' && projectId ? `${API}/projects/${projectId}/filmstrip?count=80&auth=${token}` : null}
                   segments={segments}
                   actors={actors}
                   activeIdx={activeSegmentIdx}

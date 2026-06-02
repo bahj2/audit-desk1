@@ -5119,6 +5119,41 @@ async def project_lipsync(project_id: str, authorization: str = Header(None)):
     asyncio.create_task(_lipsync_background())
     return {"status": "processing", "message": "Lip-sync started on Colab GPU. This can take a few minutes."}
 
+@api_router.get("/projects/{project_id}/filmstrip")
+async def project_filmstrip(project_id: str, count: int = Query(80), auth: str = Query(None), authorization: str = Header(None)):
+    """Return a horizontal JPEG sprite of `count` evenly-spaced video frames so
+    the editor timeline can show the actors' faces — the user drags voice
+    segments to line up with the mouth. Cached on disk per project."""
+    auth_header = authorization or (f"Bearer {auth}" if auth else None)
+    user = await get_current_user(auth_header)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if project.get("file_type") != "video" or not project.get("original_file_path"):
+        raise HTTPException(status_code=400, detail="No video for filmstrip")
+    count = max(10, min(200, count))
+    cache_dir = LOCAL_STORAGE_DIR / APP_NAME / "filmstrips" / user.user_id / project_id
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_file = cache_dir / f"strip_{count}.jpg"
+    if cache_file.exists() and cache_file.stat().st_size > 1000:
+        return Response(content=cache_file.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+    video_bytes, _ = get_object(project["original_file_path"])
+    with tempfile.TemporaryDirectory() as tmp:
+        ext = (project.get("original_filename") or "in.mp4").split(".")[-1]
+        src = os.path.join(tmp, f"in.{ext}")
+        with open(src, "wb") as f:
+            f.write(video_bytes)
+        dur = get_media_duration(src) or 1.0
+        fps = max(0.01, count / dur)
+        vf = f"fps={fps:.6f},scale=-1:64,tile={count}x1"
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-frames:v", "1", "-vf", vf, "-q:v", "4", str(cache_file)],
+            capture_output=True
+        )
+        if not cache_file.exists() or cache_file.stat().st_size < 1000:
+            raise HTTPException(status_code=500, detail="Filmstrip generation failed: " + (proc.stderr.decode()[-200:] if proc.stderr else "?"))
+    return Response(content=cache_file.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
 # File download
 @api_router.get("/files/{path:path}")
 async def download_file(path: str, request: Request, authorization: str = Header(None), auth: str = Query(None)):

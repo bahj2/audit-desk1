@@ -44,6 +44,7 @@ const fmtTime = (s) => {
 
 const WaveformTimeline = ({
   audioUrl,
+  filmstripUrl,
   segments = [],
   actors = [],
   activeIdx = -1,
@@ -59,9 +60,11 @@ const WaveformTimeline = ({
   const regionsRef = useRef(null);
   const regionMapRef = useRef({}); // segmentIdx -> region
   const suppressSyncRef = useRef(false);
+  const zoomRef = useRef(50);
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [zoom, setZoom] = useState(50); // pixels per second
+  const [scrollPx, setScrollPx] = useState(0); // wavesurfer horizontal scroll (px)
   const [loadError, setLoadError] = useState(null);
   const [wsDuration, setWsDuration] = useState(0);
   const [dropTargetIdx, setDropTargetIdx] = useState(-1);
@@ -100,6 +103,7 @@ const WaveformTimeline = ({
       normalize: true,
       interact: true,
       minPxPerSec: zoom,
+      fillParent: false,
       plugins: [regions],
     });
     wsRef.current = ws;
@@ -117,6 +121,10 @@ const WaveformTimeline = ({
     ws.on("play", () => setPlaying(true));
     ws.on("pause", () => setPlaying(false));
     ws.on("finish", () => setPlaying(false));
+    // Keep the face filmstrip aligned with the waveform as it scrolls/zooms.
+    ws.on("scroll", (visibleStartTime) => {
+      setScrollPx(Math.max(0, (visibleStartTime || 0) * zoomRef.current));
+    });
     ws.on("interaction", () => {
       // User clicked the waveform to seek
       const t = ws.getCurrentTime();
@@ -136,6 +144,7 @@ const WaveformTimeline = ({
 
   // Zoom changes
   useEffect(() => {
+    zoomRef.current = zoom;
     if (wsRef.current && ready) {
       try { wsRef.current.zoom(zoom); } catch (e) { /* noop */ }
     }
@@ -161,7 +170,7 @@ const WaveformTimeline = ({
         start: Math.max(0, seg.start || 0),
         end: Math.max((seg.start || 0) + 0.1, seg.end || 0),
         color,
-        drag: false,
+        drag: true,
         resize: true,
         content: `${idx + 1}`,
       });
@@ -172,7 +181,14 @@ const WaveformTimeline = ({
         if (onSegmentClick) onSegmentClick(idx);
       });
 
-      // On resize end → save new start/end
+      // Live scrub while dragging/resizing → seek the <video> so the user sees
+      // the actor's face/mouth at this moment and can line the voice up to it.
+      region.on("update", () => {
+        suppressSyncRef.current = true;
+        if (onSeek) onSeek(region.start);
+      });
+
+      // On drag/resize end → save new start/end
       region.on("update-end", () => {
         if (onSegmentResize) {
           suppressSyncRef.current = true;
@@ -287,7 +303,7 @@ const WaveformTimeline = ({
         </div>
         <div className="flex items-center gap-1">
           <span className={`text-[9px] uppercase tracking-wider font-semibold ${isDark ? "text-zinc-500" : "text-zinc-400"} mr-1`}>
-            Waveform — drag edges to adjust timing
+            {filmstripUrl ? "Drag segment to move · edges to resize · watch the face" : "Waveform — drag body to move · edges to resize"}
           </span>
           <button
             onClick={handleZoomOut}
@@ -321,6 +337,29 @@ const WaveformTimeline = ({
           </button>
         </div>
       </div>
+      {filmstripUrl && (
+        <div
+          className={`relative w-full overflow-hidden rounded-sm mb-1 border ${isDark ? "bg-zinc-950 border-zinc-800" : "bg-zinc-100 border-black/10"}`}
+          style={{ height: 46 }}
+          title="Actors' faces across the video — drag a segment below to line the voice up with the mouth"
+        >
+          <div
+            style={{
+              width: Math.max(1, (wsDuration || 0) * zoom),
+              height: "100%",
+              transform: `translateX(${-scrollPx}px)`,
+              backgroundImage: `url("${filmstripUrl}")`,
+              backgroundSize: "100% 100%",
+              backgroundRepeat: "no-repeat",
+            }}
+          />
+          {/* Red playhead marker aligned with the waveform cursor */}
+          <div
+            className="absolute top-0 bottom-0 w-0.5 bg-red-500 pointer-events-none"
+            style={{ left: Math.max(0, (currentTime * zoom) - scrollPx) }}
+          />
+        </div>
+      )}
       <div
         ref={containerRef}
         data-testid="waveform-canvas"
