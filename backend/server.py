@@ -1018,12 +1018,18 @@ def mix_audio_timeline(segment_audio_pairs: list, segments: list, total_duration
     """Mix audio segments into a timeline-aligned or concatenated output."""
     from pydub import AudioSegment
     if has_timestamps and total_duration_ms > 0:
-        combined = AudioSegment.silent(duration=total_duration_ms)
+        # Make sure the canvas is at least long enough to hold any clone-extended
+        # tail. Otherwise overlay() at start_ms close to total_duration_ms would
+        # cut the trailing Khmer audio.
+        max_end_ms = total_duration_ms
         for seg, audio in segment_audio_pairs:
             start_ms = int(seg.get("start", 0) * 1000)
-            seg_duration_ms = int((seg.get("end", 0) - seg.get("start", 0)) * 1000)
-            # Trim audio to fit segment — no speed-up (clone = natural pace)
-            audio = trim_to_duration(audio, seg_duration_ms)
+            max_end_ms = max(max_end_ms, start_ms + len(audio))
+        combined = AudioSegment.silent(duration=max_end_ms)
+        for seg, audio in segment_audio_pairs:
+            start_ms = int(seg.get("start", 0) * 1000)
+            # Don't trim — the segment end has already been auto-extended for
+            # clone voices in the TTS path, so `audio` length is authoritative.
             combined = combined.overlay(audio, position=start_ms)
     else:
         combined = segment_audio_pairs[0][1]
@@ -3935,9 +3941,24 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             used_provider = "edge"
         os.unlink(tts_path)
 
-    if seg_duration_ms > 0 and not raw:
-        # Clone voice = natural pace, just trim if overflow (no speed-up)
+    # Clone voices (VoxCPM / Kiri clone / source-clip fallback) keep their full
+    # natural duration — the segment end is auto-extended above so the timeline
+    # has room. Trimming here would chop off the tail of Khmer sentences.
+    is_clone_provider = used_provider in (
+        "voxcpm", "voxcpm_reference_fallback", "voxcpm_source_clip_fallback", "kiri_clone"
+    )
+    if seg_duration_ms > 0 and not raw and not is_clone_provider:
+        # Non-clone providers (Edge / MMS / Gemini / Google / Kiri standard) →
+        # trim to slot to keep timing in sync with the source.
         audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
+    elif is_clone_provider and not raw:
+        # Make sure the segment's end reflects the FINAL audio length (it may
+        # have changed after canvas-speed / volume tweaks below would be a
+        # no-op for length, but we recompute defensively).
+        audio_ms = len(audio_seg)
+        if audio_ms > seg_duration_ms and seg_duration_ms > 0:
+            new_end = seg.get("start", 0) + (audio_ms / 1000.0)
+            segments[segment_idx]["end"] = round(new_end, 2)
 
     # Apply voice filter/character effect (telephone, robot, teenager, giant, etc.)
     seg_effect = str(seg.get("effect") or "").strip()
@@ -3982,7 +4003,7 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     # Update segment with audio path + extended end time
     segments[segment_idx]["audio_path"] = audio_filename
     update_fields = {f"segments.{segment_idx}.audio_path": audio_filename, "audio_mix_dirty": True, "updated_at": datetime.now(timezone.utc).isoformat()}
-    if used_provider == "voxcpm":
+    if used_provider in ("voxcpm", "voxcpm_reference_fallback", "voxcpm_source_clip_fallback", "kiri_clone"):
         update_fields[f"segments.{segment_idx}.end"] = segments[segment_idx].get("end", 0)
     await db.projects.update_one(
         {"project_id": project_id},
@@ -4419,8 +4440,13 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             audio_seg = normalize_tts_loudness(audio_seg)
                             # Enforce user's canvas speed (Kiri ignores speed param natively)
                             audio_seg = apply_canvas_speed(audio_seg, seg_speed)
-                            if seg_duration_ms > 0:
-                                audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
+                            # Clone voice keeps natural pace — auto-extend segment
+                            # end (no trim) so the full Khmer sentence is heard.
+                            audio_ms = len(audio_seg)
+                            if audio_ms > seg_duration_ms and seg_duration_ms > 0:
+                                new_end = seg.get("start", 0) + (audio_ms / 1000.0)
+                                seg["end"] = round(new_end, 2)
+                                logger.info(f"Kiri CLONE auto-extend segment {seg.get('id','')} end to {new_end:.2f}s (audio {audio_ms}ms > seg {seg_duration_ms}ms)")
                             return (seg, audio_seg)
                         except Exception as e:
                             logger.warning(f"Kiri CLONE attempt {attempt+1}/2 failed: {str(e)[:150]}")
