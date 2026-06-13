@@ -161,6 +161,93 @@ def burn_subtitles_into_video(video_path: str, srt_path: str, audio_path: str, o
         logger.warning(f"Subtitle burn failed, falling back to audio-only merge: {result.stderr}")
         merge_audio_with_video(video_path, audio_path, output_path)
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Khmer honorifics / address-term helpers
+# ─────────────────────────────────────────────────────────────────────────────
+# Khmer needs the right term-of-address (ម៉ាក់, ប៉ា, ពូ, មីង, លោកគ្រូពេទ្យ,
+# អែង, កូន, បង, ប្អូន …). A literal "you / he / she" sounds robotic. We map
+# the English relationship blurbs from the Claude character analysis to Khmer
+# honorifics, then inject the glossary into the Gemini translation prompt so
+# every "you / mother / doctor" in the source is rendered with the correct
+# Khmer term.
+KHMER_HONORIFICS_RULES = [
+    # (substring to look for in relationships, khmer term)
+    ("mother", "ម៉ាក់"),
+    ("mom", "ម៉ាក់"),
+    ("mum", "ម៉ាក់"),
+    ("father", "ប៉ា"),
+    ("dad", "ប៉ា"),
+    ("grandmother", "យាយ"),
+    ("grandma", "យាយ"),
+    ("grandfather", "តា"),
+    ("grandpa", "តា"),
+    ("uncle", "ពូ"),
+    ("aunt", "មីង"),
+    ("auntie", "មីង"),
+    ("doctor", "លោកគ្រូពេទ្យ"),
+    ("teacher", "លោកគ្រូ"),
+    ("elder brother", "បង"),
+    ("older brother", "បង"),
+    ("elder sister", "បង"),
+    ("older sister", "បង"),
+    ("younger brother", "ប្អូន"),
+    ("younger sister", "ប្អូន"),
+    ("son", "កូន"),
+    ("daughter", "កូន"),
+    ("child of", "កូន"),
+    ("husband", "ប្ដី"),
+    ("wife", "ប្រពន្ធ"),
+    ("king", "ព្រះមហាក្សត្រ"),
+    ("queen", "ព្រះមហាក្សត្រី"),
+    ("emperor", "ព្រះចៅអធិរាជ"),
+    ("prince", "ព្រះអង្គម្ចាស់"),
+    ("princess", "ព្រះនាង"),
+    ("master", "លោកម្ចាស់"),
+    ("servant", "អ្នកបម្រើ"),
+    ("friend", "មិត្ត"),
+]
+
+
+def infer_khmer_address(relationships, character_name, gender, age):
+    """Best-guess Khmer term-of-address for an actor based on the relationship
+    blurb from the Claude analysis. Returns None if nothing matched."""
+    blob = " ".join([str(relationships or ""), str(character_name or "")]).lower()
+    if not blob.strip():
+        return None
+    for needle, khmer in KHMER_HONORIFICS_RULES:
+        if needle in blob:
+            if khmer == "លោកគ្រូពេទ្យ" and gender == "female":
+                return "លោកស្រីគ្រូពេទ្យ"
+            if khmer == "លោកគ្រូ" and gender == "female":
+                return "លោកស្រី"
+            return khmer
+    if age == "elder":
+        return "លោក" if gender == "male" else "លោកស្រី"
+    return None
+
+
+def build_translation_glossary(actors):
+    """Build a Khmer honorifics glossary string from the project's actors.
+    Returns empty string if no actor has a khmer_address."""
+    if not actors:
+        return ""
+    lines = []
+    for a in actors:
+        kh = (a.get("khmer_address") or "").strip()
+        if not kh:
+            continue
+        name = a.get("character_name") or a.get("khmer_character_name") or a.get("id") or "Speaker"
+        lines.append(f'- When other characters address or refer to "{name}", use the Khmer term "{kh}".')
+    if not lines:
+        return ""
+    return (
+        "\n\nKHMER HONORIFICS GLOSSARY (apply consistently):\n"
+        + "\n".join(lines)
+        + '\nAlso prefer natural Khmer kinship/respect terms (ម៉ាក់, ប៉ា, ពូ, មីង, បង, ប្អូន, កូន, លោក, លោកស្រី, អែង) over literal "you / he / she" wherever the relationship is clear.'
+    )
+
+
+
 def generate_srt(segments: list) -> str:
     """Generate SRT subtitle file content from segments"""
     srt_lines = []
@@ -2928,7 +3015,7 @@ async def translate_segments(project_id: str, target_language: str = Query("km")
                 session_id=f"translate_seg_{project_id}_{uuid.uuid4().hex[:6]}",
                 system_message=f"""You are a {source_lang_name} to {target_lang_name} translator. Translate each numbered {source_lang_name} line to {target_lang_name}.
 Return translations in exact same format: number followed by {target_lang_name} translation.
-Only output translations, nothing else."""
+Only output translations, nothing else.{build_translation_glossary(project.get("actors", [])) if target_language == "km" else ""}"""
             )
             # Gemini 3.1 Pro — best for Khmer/Asian languages, cheaper than GPT
             chat.with_model("gemini", "gemini-3.1-pro-preview")
@@ -3316,6 +3403,19 @@ async def apply_character_names(project_id: str, payload: dict, authorization: s
         a["khmer_character_name"] = (assign.get("khmer_name") or "").strip() or None
         a["age_category"] = age  # DISPLAY ONLY — never affects voice
         a["role"] = name  # keep role in sync for legacy UI
+        # Auto-derive a Khmer term-of-address from the relationships blurb
+        # (e.g. "mother of SPEAKER_02" → "ម៉ាក់"). User can override via the
+        # PATCH /actors/{id}/khmer-address endpoint. Keep existing value if a
+        # human already set one.
+        if not (a.get("khmer_address") or "").strip():
+            relationships = ""
+            # The assignment payload may include relationships; otherwise look
+            # at the detection that produced this assignment if it's in scope.
+            relationships = (assign.get("relationships") or "")
+            guessed = infer_khmer_address(relationships, name, a.get("gender"), age)
+            if guessed:
+                a["khmer_address"] = guessed
+                a["khmer_address_source"] = "auto"
         # Label format: "Emperor · adult (Male)" or "Emperor (Male)" if no age
         a["label"] = f"{name} · {age} ({gender_tag})" if age else f"{name} ({gender_tag})"
         updated_count += 1
@@ -3325,6 +3425,40 @@ async def apply_character_names(project_id: str, payload: dict, authorization: s
         {"$set": {"actors": actors, "updated_at": datetime.now(timezone.utc).isoformat()}},
     )
     return {"updated": updated_count, "actors": actors}
+
+
+@api_router.patch("/projects/{project_id}/actors/{actor_id}/khmer-address")
+async def update_actor_khmer_address(project_id: str, actor_id: str, payload: dict, authorization: str = Header(None)):
+    """Set/clear the Khmer term-of-address for one actor (ម៉ាក់, ពូ, មីង,
+    លោកគ្រូពេទ្យ, អែង …). The translator will use it as a glossary on the
+    NEXT re-translate so all "you / mother / doctor" mentions of this actor
+    render with the right Khmer honorific.
+    Payload: {"khmer_address": "ម៉ាក់"}  (empty string or null to clear)."""
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    new_val = (payload.get("khmer_address") or "").strip()
+    actors = project.get("actors", [])
+    found = False
+    for a in actors:
+        if a.get("id") == actor_id:
+            if new_val:
+                a["khmer_address"] = new_val
+                a["khmer_address_source"] = "manual"
+            else:
+                a.pop("khmer_address", None)
+                a.pop("khmer_address_source", None)
+            found = True
+            break
+    if not found:
+        raise HTTPException(status_code=404, detail="Actor not found")
+    await db.projects.update_one(
+        {"project_id": project_id},
+        {"$set": {"actors": actors, "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"ok": True, "actor_id": actor_id, "khmer_address": new_val or None}
+
 
 
 @api_router.post("/projects/{project_id}/split-speakers-by-script")

@@ -2799,6 +2799,31 @@ const Editor = () => {
                                 {actor.role}
                               </span>
                             )}
+                            {/* Khmer term-of-address chip — auto-detected from
+                                relationships (green ring) or manually edited
+                                (cyan ring). Click to edit; empty = dashed
+                                placeholder. Drives the translation glossary. */}
+                            <KhmerAddressChip
+                              actor={actor}
+                              d={d}
+                              onSave={async (next) => {
+                                const trimmed = (next || "").trim();
+                                const prevAddress = actor.khmer_address || "";
+                                if (trimmed === prevAddress) return;
+                                const updated = actors.map(a => a.id === actor.id
+                                  ? { ...a, khmer_address: trimmed || undefined, khmer_address_source: trimmed ? 'manual' : undefined }
+                                  : a);
+                                setActors(updated);
+                                try {
+                                  await axios.patch(`${API}/projects/${projectId}/actors/${actor.id}/khmer-address`,
+                                    { khmer_address: trimmed }, { headers: { Authorization: `Bearer ${token}` } });
+                                  toast.success(trimmed ? `Khmer address set: ${trimmed}` : 'Khmer address cleared', { duration: 2500 });
+                                } catch (err) {
+                                  setActors(actors);
+                                  toast.error('Save failed — try again');
+                                }
+                              }}
+                            />
                           </div>
                         </div>
                         <button
@@ -3712,7 +3737,77 @@ const Editor = () => {
 
 export default Editor;
 
-// TimelineBar — horizontal bar showing segment blocks + playback head + click-to-seek
+// KhmerAddressChip — inline editable Khmer term-of-address (ម៉ាក់, ពូ, មីង…)
+// Auto-detected values have a green ring; manually edited ones a cyan ring;
+// empty shows a dashed "+ Khmer address" placeholder. Click to edit; blur or
+// Enter saves; Escape cancels.
+const KhmerAddressChip = ({ actor, d, onSave }) => {
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(actor.khmer_address || "");
+  const inputRef = useRef(null);
+  useEffect(() => { setVal(actor.khmer_address || ""); }, [actor.khmer_address]);
+  useEffect(() => { if (editing && inputRef.current) { inputRef.current.focus(); inputRef.current.select(); } }, [editing]);
+
+  const current = (actor.khmer_address || "").trim();
+  const source = actor.khmer_address_source; // 'auto' | 'manual' | undefined
+  const isAuto = current && source === 'auto';
+  const isManual = current && source === 'manual';
+
+  if (editing) {
+    return (
+      <input
+        ref={inputRef}
+        type="text"
+        value={val}
+        onChange={(e) => setVal(e.target.value)}
+        onBlur={() => { setEditing(false); onSave(val); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); setEditing(false); onSave(val); }
+          if (e.key === 'Escape') { setEditing(false); setVal(actor.khmer_address || ""); }
+        }}
+        placeholder="ម៉ាក់ / ពូ / មីង…"
+        data-testid={`actor-khmer-address-input-${actor.id}`}
+        className={`text-[10px] font-medium px-1.5 py-0.5 rounded border outline-none w-24 ${
+          d ? 'bg-zinc-900 border-cyan-500 text-cyan-200' : 'bg-white border-cyan-500 text-cyan-700'
+        }`}
+      />
+    );
+  }
+
+  if (!current) {
+    return (
+      <button
+        onClick={(e) => { e.stopPropagation(); setEditing(true); }}
+        data-testid={`actor-khmer-address-add-${actor.id}`}
+        title="Set the Khmer term-of-address (ម៉ាក់, ពូ, មីង, លោកគ្រូពេទ្យ, អែង…) used when others speak to/about this actor. Drives the translation glossary."
+        className={`text-[9px] font-medium px-1.5 py-0.5 rounded border border-dashed transition-colors ${
+          d ? 'border-zinc-700 text-zinc-500 hover:text-zinc-300 hover:border-zinc-500' : 'border-zinc-300 text-zinc-400 hover:text-zinc-700 hover:border-zinc-500'
+        }`}
+      >
+        + Khmer address
+      </button>
+    );
+  }
+
+  return (
+    <button
+      onClick={(e) => { e.stopPropagation(); setEditing(true); }}
+      data-testid={`actor-khmer-address-${actor.id}`}
+      title={`Khmer address: ${current} (${isAuto ? 'auto-detected — click to override' : 'manually set — click to edit'}). Used in the translation glossary.`}
+      className={`text-[10px] font-medium px-1.5 py-0.5 rounded border transition-colors flex items-center gap-0.5 ${
+        isAuto
+          ? (d ? 'bg-emerald-900/30 border-emerald-700 text-emerald-200 hover:border-emerald-500'
+               : 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:border-emerald-500')
+          : (d ? 'bg-cyan-900/30 border-cyan-700 text-cyan-200 hover:border-cyan-500'
+               : 'bg-cyan-50 border-cyan-300 text-cyan-700 hover:border-cyan-500')
+      }`}
+    >
+      <span className="text-[8px] opacity-60">{isAuto ? '✨' : '✏️'}</span>
+      {current}
+    </button>
+  );
+};
+
 const TimelineBar = ({ segments, duration, currentTime, activeIdx, getSpeakerColor, onSeek, onSegmentClick, isDark }) => {
   const barRef = useRef(null);
   const handleBarClick = (e) => {
