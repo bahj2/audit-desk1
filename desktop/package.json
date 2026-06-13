@@ -1,7 +1,7 @@
 {
   "name": "voxidub-desktop",
   "version": "1.0.0",
-  "description": "VoxiDub.AI - AI Video Dubbing Desktop App",
+  "description": "VoxiDub.AI - AI Video Dubbing Desktop App (one-click installer with bundled Python + MongoDB + FFmpeg)",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -31,34 +31,35 @@
       "preload.js",
       "license.js",
       "splash.html",
+      "icon.png",
       "build/**/*",
       "backend/**/*",
       "!backend/venv/**",
       "!backend/__pycache__/**",
-      "!backend/tests/**"
+      "!backend/tests/**",
+      "!backend/.env"
     ],
     "extraResources": [
-      {
-        "from": "ffmpeg/",
-        "to": "ffmpeg",
-        "filter": ["**/*"]
-      },
-      {
-        "from": "python/",
-        "to": "python",
-        "filter": ["**/*"]
-      }
+      { "from": "ffmpeg",  "to": "ffmpeg",  "filter": ["**/*"] },
+      { "from": "python",  "to": "python",  "filter": ["**/*"] },
+      { "from": "mongodb", "to": "mongodb", "filter": ["**/*"] }
     ],
     "win": {
-      "target": "nsis",
-      "icon": "icon.png"
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "icon.png",
+      "artifactName": "VoxiDub.AI-Setup-${version}.${ext}"
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "VoxiDub.AI",
       "installerIcon": "icon.png",
       "uninstallerIcon": "icon.png",
-      "installerHeaderIcon": "icon.png"
+      "installerHeaderIcon": "icon.png",
+      "deleteAppDataOnUninstall": false
     }
   }
 }

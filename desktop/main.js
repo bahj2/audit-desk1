@@ -3,11 +3,13 @@ const path = require("path");
 const { spawn } = require("child_process");
 const Store = require("electron-store");
 const { checkLicense, activateLicense } = require("./license");
+const fs = require("fs");
 
 const store = new Store();
 let mainWindow;
 let splashWindow;
 let backendProcess;
+let mongoProcess;
 
 // Backend port
 const BACKEND_PORT = 8001;
@@ -18,7 +20,6 @@ function findPython() {
   if (isDev) return "python3";
   // Bundled Python in resources
   const bundledPython = path.join(process.resourcesPath, "python", "python.exe");
-  const fs = require("fs");
   if (fs.existsSync(bundledPython)) return bundledPython;
   return "python";
 }
@@ -26,7 +27,39 @@ function findPython() {
 // ===== Find FFmpeg =====
 function findFFmpeg() {
   if (isDev) return null; // Use system ffmpeg
-  return path.join(process.resourcesPath, "ffmpeg");
+  const bundled = path.join(process.resourcesPath, "ffmpeg");
+  if (fs.existsSync(bundled)) return bundled;
+  return null;
+}
+
+// ===== Find MongoDB =====
+function findMongo() {
+  if (isDev) return null; // Use system mongod
+  const bundled = path.join(process.resourcesPath, "mongodb", "bin", "mongod.exe");
+  if (fs.existsSync(bundled)) return bundled;
+  return null;
+}
+
+// ===== Start MongoDB (portable) =====
+function startMongo() {
+  const mongod = findMongo();
+  if (!mongod) {
+    console.log("No bundled MongoDB — assuming system MongoDB is running on :27017");
+    return;
+  }
+  // Per-user data dir (so the installer doesn't need admin rights)
+  const dataDir = path.join(app.getPath("userData"), "mongo-data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  console.log(`Starting bundled MongoDB: ${mongod} --dbpath ${dataDir}`);
+  mongoProcess = spawn(mongod, [
+    "--dbpath", dataDir,
+    "--port", "27017",
+    "--bind_ip", "127.0.0.1",
+    "--quiet",
+  ], { stdio: ["pipe", "pipe", "pipe"] });
+  mongoProcess.stdout.on("data", d => console.log(`[Mongo] ${d}`));
+  mongoProcess.stderr.on("data", d => console.log(`[Mongo-err] ${d}`));
+  mongoProcess.on("close", code => console.log(`Mongo exited ${code}`));
 }
 
 // ===== Start Backend =====
@@ -165,6 +198,11 @@ ipcMain.handle("select-file", async () => {
 app.whenReady().then(async () => {
   createSplash();
 
+  // Start bundled MongoDB first (if present) so backend can connect
+  startMongo();
+  // Tiny grace period for mongod to open the socket before backend connects
+  await new Promise(r => setTimeout(r, 1500));
+
   // Start backend
   startBackend();
 
@@ -186,14 +224,12 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-  if (backendProcess) {
-    backendProcess.kill();
-  }
+  if (backendProcess) backendProcess.kill();
+  if (mongoProcess) mongoProcess.kill();
   app.quit();
 });
 
 app.on("before-quit", () => {
-  if (backendProcess) {
-    backendProcess.kill();
-  }
+  if (backendProcess) backendProcess.kill();
+  if (mongoProcess) mongoProcess.kill();
 });
