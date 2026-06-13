@@ -280,16 +280,20 @@ const WaveformTimeline = ({
 
   if (!audioUrl) return null;
 
+  const hintText = filmstripUrl
+    ? "Drag segment body to move · drag edges to resize · the filmstrip helps you line voice up with the mouth"
+    : "Drag segment body to move · drag edges to resize";
+
   return (
-    <div className={`rounded-sm border ${isDark ? "bg-zinc-900/60 border-zinc-800" : "bg-white border-black/10"} p-2`}>
-      <div className="flex items-center justify-between mb-1.5">
-        <div className="flex items-center gap-1.5">
+    <div className={`rounded-md border ${isDark ? "bg-zinc-900/60 border-zinc-800" : "bg-white border-black/10"} p-2`}>
+      <div className="flex items-center justify-between mb-1.5 gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             onClick={togglePlay}
             disabled={!ready}
             data-testid="waveform-play-btn"
             title={playing ? "Pause" : "Play"}
-            className={`w-7 h-7 rounded-sm flex items-center justify-center transition-all ${
+            className={`w-7 h-7 rounded-md flex items-center justify-center transition-all ${
               isDark
                 ? "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
                 : "bg-zinc-100 hover:bg-zinc-200 text-zinc-900"
@@ -297,19 +301,30 @@ const WaveformTimeline = ({
           >
             {playing ? <Pause className="w-3.5 h-3.5" weight="fill" /> : <Play className="w-3.5 h-3.5" weight="fill" />}
           </button>
-          <span className={`text-[10px] font-mono ${isDark ? "text-zinc-400" : "text-zinc-500"} ml-1`}>
-            {fmtTime(currentTime)} / {fmtTime(wsDuration)}
+          <span
+            className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
+              isDark ? "bg-zinc-800/60 text-zinc-300" : "bg-zinc-100 text-zinc-600"
+            }`}
+          >
+            {fmtTime(currentTime)} <span className="opacity-40">/</span> {fmtTime(wsDuration)}
+          </span>
+          <span
+            title={hintText}
+            className={`hidden sm:inline-flex w-4 h-4 items-center justify-center text-[10px] rounded-full cursor-help ${
+              isDark ? "bg-zinc-800 text-zinc-500 hover:text-zinc-300" : "bg-zinc-100 text-zinc-400 hover:text-zinc-700"
+            }`}
+            aria-label="Timeline help"
+            data-testid="waveform-help"
+          >
+            ?
           </span>
         </div>
         <div className="flex items-center gap-1">
-          <span className={`text-[9px] uppercase tracking-wider font-semibold ${isDark ? "text-zinc-500" : "text-zinc-400"} mr-1`}>
-            {filmstripUrl ? "Drag segment to move · edges to resize · watch the face" : "Waveform — drag body to move · edges to resize"}
-          </span>
           <button
             onClick={handleZoomOut}
             data-testid="waveform-zoom-out"
             title="Zoom out"
-            className={`w-6 h-6 rounded-sm flex items-center justify-center ${
+            className={`w-6 h-6 rounded-md flex items-center justify-center ${
               isDark ? "hover:bg-zinc-800 text-zinc-400" : "hover:bg-zinc-100 text-zinc-500"
             }`}
           >

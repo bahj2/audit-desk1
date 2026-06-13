@@ -2127,16 +2127,16 @@ const Editor = () => {
           <div className="p-4 space-y-3 flex-1">
             {/* Upload */}
             <div>
-              <label className={`text-[10px] uppercase font-semibold tracking-wider mb-1.5 block ${d?'text-zinc-500':'text-zinc-500'}`}>Upload</label>
+              <label className={`text-[10px] uppercase font-medium tracking-[0.14em] mb-1.5 block ${d?'text-zinc-500':'text-zinc-400'}`}>Upload</label>
               <input ref={fileInputRef} type="file" accept="video/*,audio/*" onChange={handleUpload} className="hidden" />
               {project?.original_filename ? (
-                <div className={`border rounded-sm p-3 ${d?'bg-zinc-800 border-zinc-700':'bg-zinc-50 border-black/10'}`}>
+                <div className={`border rounded-md p-3 ${d?'bg-zinc-800/60 border-zinc-700':'bg-zinc-50 border-black/10'}`}>
                   <p className={`text-xs truncate font-medium ${d?'text-white':'text-zinc-950'}`}>{project.original_filename}</p>
-                  <p className={`text-[10px] mt-0.5 uppercase ${d?'text-zinc-500':'text-zinc-400'}`}>{project.file_type}</p>
+                  <p className={`text-[10px] mt-0.5 uppercase tracking-wider ${d?'text-zinc-500':'text-zinc-400'}`}>{project.file_type}</p>
                 </div>
               ) : (
                 <button onClick={() => fileInputRef.current?.click()} disabled={!!processingMsg} data-testid="upload-btn"
-                  className={`w-full py-4 border border-dashed rounded-sm text-xs transition-all ${d?'border-zinc-700 text-zinc-500 hover:border-zinc-500 hover:text-zinc-300':'border-black/10 text-zinc-500 hover:border-zinc-400 hover:text-zinc-700'}`}>
+                  className={`w-full py-4 border border-dashed rounded-md text-xs transition-all ${d?'border-zinc-700 text-zinc-500 hover:border-zinc-500 hover:text-zinc-300':'border-black/15 text-zinc-500 hover:border-zinc-400 hover:text-zinc-700'}`}>
                   <Upload className="w-5 h-5 mx-auto mb-1" /> Click to upload video
                   <p className={`text-[9px] mt-1 ${d?'text-zinc-600':'text-zinc-400'}`}>Max 10 minutes, 500MB</p>
                 </button>
@@ -2154,18 +2154,19 @@ const Editor = () => {
             {originalVideoUrl && (
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider">Original Video</label>
+                  <label className={`text-[10px] uppercase font-medium tracking-[0.14em] ${d?'text-zinc-500':'text-zinc-400'}`}>Original Video</label>
                   <button
                     onClick={() => setPreviewOriginal(p => !p)}
                     data-testid="preview-original-toggle"
                     title="Toggle subtitles between original (Chinese/source) and translated (Khmer) text"
-                    className={`text-[9px] font-bold px-2 py-0.5 rounded border transition-colors ${
+                    className={`text-[10px] font-medium px-2 py-0.5 rounded-md border transition-colors flex items-center gap-1 ${
                       previewOriginal
-                        ? (d ? 'bg-amber-500/20 border-amber-500/50 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-700')
-                        : (d ? 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-white' : 'bg-zinc-100 border-zinc-300 text-zinc-600 hover:text-zinc-950')
+                        ? (d ? 'bg-zinc-800 border-zinc-700 text-zinc-200' : 'bg-zinc-900 border-zinc-900 text-white')
+                        : (d ? 'bg-transparent border-zinc-700 text-zinc-400 hover:text-white hover:border-zinc-600' : 'bg-white border-zinc-200 text-zinc-600 hover:text-zinc-950 hover:border-zinc-400')
                     }`}
                   >
-                    {previewOriginal ? '📜 Original text' : '🇰🇭 Khmer text'}
+                    <span className="font-mono text-[9px] opacity-60">{previewOriginal ? 'SRC' : 'KH'}</span>
+                    {previewOriginal ? 'Original text' : 'Khmer text'}
                   </button>
                 </div>
                 <div className="relative">
@@ -2184,14 +2185,12 @@ const Editor = () => {
                     const isMale = actor.gender === 'male';
                     return (
                       <div
-                        className={`pointer-events-none absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-sm text-[9px] font-bold shadow-md backdrop-blur-sm flex items-center gap-1 ${
-                          isMale ? 'bg-blue-600/85 text-white' : 'bg-pink-600/85 text-white'
-                        }`}
+                        className="pointer-events-none absolute top-2 left-2 px-2 py-1 rounded-md text-[10px] font-medium shadow-lg backdrop-blur-md flex items-center gap-1.5 bg-black/55 text-white border border-white/10"
                         data-testid="active-speaker-badge"
                       >
-                        <span className="w-1 h-1 rounded-full bg-white animate-pulse"></span>
-                        <span className="truncate max-w-[120px]">🎙 {charName}</span>
-                        {khmer && previewOriginal && <span className="opacity-80 font-normal truncate max-w-[80px]">· {khmer}</span>}
+                        <span className={`w-1.5 h-1.5 rounded-full ${isMale ? 'bg-sky-400' : 'bg-rose-400'} animate-pulse`}></span>
+                        <span className="truncate max-w-[140px] tracking-tight">{charName}</span>
+                        {khmer && previewOriginal && <span className="opacity-70 truncate max-w-[80px]">· {khmer}</span>}
                       </div>
                     );
                   })()}
@@ -2256,7 +2255,11 @@ const Editor = () => {
                     onClick={splitSegmentAtPlayhead}
                     disabled={activeSegmentIdx < 0}
                     data-testid="split-playhead-btn"
-                    className={`px-2.5 py-1.5 rounded-sm text-[11px] font-medium transition-all flex items-center gap-1.5 ${d?'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/40':'bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200'} disabled:opacity-40`}
+                    className={`px-3 py-1.5 rounded-md text-[11px] font-medium transition-all flex items-center gap-1.5 disabled:opacity-40 ${
+                      d
+                        ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700'
+                        : 'bg-zinc-900 hover:bg-zinc-800 text-white border border-zinc-900'
+                    }`}
                     title="Split active segment at video playhead"
                   >
                     <Scissors className="w-3 h-3" weight="bold" />
@@ -2266,19 +2269,26 @@ const Editor = () => {
                     onClick={snapSegmentsToVoice}
                     disabled={snapping || segments.length === 0}
                     data-testid="snap-to-voice-btn"
-                    className={`px-2.5 py-1.5 rounded-sm text-[11px] font-medium transition-all flex items-center gap-1.5 ${d?'bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/40':'bg-cyan-50 hover:bg-cyan-100 text-cyan-700 border border-cyan-200'} disabled:opacity-40`}
+                    className={`px-3 py-1.5 rounded-md text-[11px] font-medium transition-all flex items-center gap-1.5 disabled:opacity-40 ${
+                      d
+                        ? 'bg-transparent hover:bg-zinc-800 text-zinc-300 border border-zinc-700'
+                        : 'bg-white hover:bg-zinc-50 text-zinc-700 border border-zinc-300'
+                    }`}
                     title="Snap each segment's start/end to where the original voice actually speaks (uses ffmpeg silence detection)"
                   >
                     <Waveform className={`w-3 h-3 ${snapping ? 'animate-pulse' : ''}`} weight="bold" />
                     {snapping ? "Snapping…" : "Snap to voice"}
                   </button>
                   {activeSegmentIdx >= 0 && (
-                    <span className={`text-[10px] ${d?'text-zinc-500':'text-zinc-400'}`}>
-                      → Segment {activeSegmentIdx + 1} active
+                    <span className={`text-[10px] font-mono ${d?'text-zinc-500':'text-zinc-500'}`}>
+                      seg {activeSegmentIdx + 1}
                     </span>
                   )}
-                  <span className={`text-[10px] ml-auto ${d?'text-zinc-500':'text-zinc-400'}`}>
-                    Tip: drag an audio file onto a segment to replace its voice
+                  <span
+                    title="Drag an audio file from your computer onto a segment in the waveform to replace its voice"
+                    className={`hidden md:inline text-[10px] ml-auto truncate ${d?'text-zinc-500':'text-zinc-400'}`}
+                  >
+                    Tip: drop audio onto a segment to replace
                   </span>
                 </div>
               </div>
