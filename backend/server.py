@@ -37,10 +37,9 @@ db = client[os.environ['DB_NAME']]
 os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "false")
 
 EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY')
-CAMB_API_KEY = os.environ.get('CAMB_API_KEY')
 GOOGLE_CLOUD_TTS_API_KEY = os.environ.get('GOOGLE_CLOUD_TTS_API_KEY')
 GEMINI_TTS_API_KEY = os.environ.get('GEMINI_TTS_API_KEY')
-KIRI_TTS_API_KEY = os.environ.get('KIRI_TTS_API_KEY')
+KIRI_TTS_API_KEY = None  # Kiri disabled — paid integration removed
 VOXCPM_SERVER_URL = os.environ.get('VOXCPM_SERVER_URL', '')  # Self-hosted VoxCPM2 GPU server
 HF_TOKEN = os.environ.get('HF_TOKEN') or os.environ.get('HUGGINGFACE_HUB_TOKEN') or os.environ.get('HUGGING_FACE_HUB_TOKEN')
 

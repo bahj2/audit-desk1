@@ -47,13 +47,36 @@ xcopy /E /I /Y backend desktop\backend
 ```
 
 #### Step 4: Create backend .env
-Create file `desktop/backend/.env`:
+Create file `desktop/backend/.env` (minimal — NO paid services):
 ```
 MONGO_URL=mongodb://localhost:27017/voxidub
 DB_NAME=voxidub
+CORS_ORIGINS=*
 JWT_SECRET=voxidub_desktop_secret_2026
-EMERGENT_LLM_KEY=your_key_here
+
+# AI keys — Emergent LLM key covers Gemini + Claude (translation + analysis)
+EMERGENT_LLM_KEY=your_emergent_key_here
+
+# Free Google API keys (translation/TTS) — optional
+GEMINI_TTS_API_KEY=
+GOOGLE_CLOUD_TTS_API_KEY=
+
+# HuggingFace token for VoxCPM voice cloning (free with daily quota)
+HF_TOKEN=hf_your_token_here
+
+# Optional: Colab GPU helper for Demucs + pyannote (free)
+COLAB_GPU_URL=
+COLAB_GPU_SECRET=
+
+# Local Whisper (free, runs on your PC)
+USE_LOCAL_WHISPER=true
+USE_LOCAL_TRANSLATE=true
+WHISPER_MODEL_SIZE=large-v3-turbo
 ```
+
+> **Removed paid integrations** (not needed): ElevenLabs, CAMB, Kiri TTS.
+> The app uses only **free** providers: VoxCPM (HF), Edge TTS, Meta MMS Khmer,
+> local Whisper, and Gemini/Claude via the Emergent LLM key.
 
 #### Step 5: Install desktop dependencies
 ```
