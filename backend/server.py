@@ -2419,6 +2419,55 @@ def _style_tag_for_segment(seg: dict) -> str:
     return _SEGMENT_STYLE_TAGS.get(sid, "")
 
 
+# Actor-level mood preset id → voice-direction phrase added to VoxCPM
+# control_instruction. The user picks this once per actor on the actor card
+# and it applies to ALL of that actor's lines unless a per-segment style
+# overrides. The wording is what VoxCPM listens for (English direction tokens).
+_ACTOR_MOOD_TAGS = {
+    "soft":       "soft, gentle, calm delivery",        # ស្រទន់
+    "sweet":      "sweet, warm, affectionate tone",     # ផ្អែម
+    "light":      "light, airy, breezy delivery",       # ស្រាល
+    "tender":     "sincere, heartfelt, intimate",       # ស្មោះ
+    "warm":       "warm, friendly, conversational",
+    "shy":        "shy, soft-spoken, hesitant",         # អៀន
+    "playful":    "playful, cheerful, smiling",
+    "serious":    "serious, composed, low-energy",
+    "elder_wise": "wise elder, measured, gravelly",
+    "child":      "young, bright, child-like",
+}
+
+
+def build_voxcpm_instruction(actor: dict, seg: dict) -> str:
+    """Compose a rich VoxCPM control_instruction by merging:
+        1. The actor's own override (`voxcpm_instruction`) — if set, used as base
+        2. An auto-default ("A warm adult female voice, natural expressive delivery")
+        3. The actor's mood preset (`actor.mood` ∈ _ACTOR_MOOD_TAGS)
+        4. The per-segment style preset (seg.style ∈ _SEGMENT_STYLE_TAGS) — wins over (3)
+    Result is a comma-separated direction string VoxCPM reads as performance
+    notes. Keeps cloned identity from the reference audio intact."""
+    parts = []
+    base = (actor.get("voxcpm_instruction") or "").strip()
+    if base:
+        parts.append(base)
+    else:
+        gender = actor.get("gender", "female")
+        char_name = actor.get("character_name") or actor.get("label") or ""
+        age = actor.get("age_category") or "adult"
+        parts.append(f"A warm {age} {'male' if gender == 'male' else 'female'} voice, natural expressive delivery")
+        if char_name and "Male" not in char_name and "Female" not in char_name:
+            parts.append(f"character: {char_name}")
+    # Per-segment style takes priority over the actor-level mood. We attach
+    # whichever exists, falling back through both.
+    seg_style = _style_tag_for_segment(seg or {})
+    if seg_style:
+        parts.append(seg_style)
+    else:
+        mood = (actor.get("mood") or "").strip().lower()
+        if mood and mood in _ACTOR_MOOD_TAGS:
+            parts.append(_ACTOR_MOOD_TAGS[mood])
+    return ", ".join(parts)
+
+
 class DetectVoiceBoundariesRequest(BaseModel):
     noise_db: Optional[float] = -30.0
     min_silence_sec: Optional[float] = 0.15
@@ -3427,6 +3476,50 @@ async def apply_character_names(project_id: str, payload: dict, authorization: s
     return {"updated": updated_count, "actors": actors}
 
 
+@api_router.patch("/projects/{project_id}/actors/{actor_id}/mood")
+async def update_actor_mood(project_id: str, actor_id: str, payload: dict, authorization: str = Header(None)):
+    """Set the actor-level default mood (soft / sweet / light / tender / warm /
+    shy / playful / serious / elder_wise / child). Applies to ALL of that
+    actor's lines as a VoxCPM control_instruction tag. Per-segment style still
+    wins on any individual segment that has one set.
+    Payload: {"mood": "soft"}  (empty string or null to clear)."""
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    new_val = (payload.get("mood") or "").strip().lower()
+    if new_val and new_val not in _ACTOR_MOOD_TAGS:
+        raise HTTPException(status_code=400, detail=f"Unknown mood. Allowed: {sorted(_ACTOR_MOOD_TAGS.keys())}")
+    actors = project.get("actors", [])
+    found = False
+    for a in actors:
+        if a.get("id") == actor_id:
+            if new_val:
+                a["mood"] = new_val
+            else:
+                a.pop("mood", None)
+            # Invalidate cached audio so the next generate applies the new mood
+            found = True
+            break
+    if not found:
+        raise HTTPException(status_code=404, detail="Actor not found")
+    # Clear cached audio for this actor's segments so the next Combine/Regen
+    # picks up the new mood. (Mixer reads from disk; clearing the path forces
+    # a fresh VoxCPM call.)
+    segs = project.get("segments", [])
+    cleared = 0
+    for s in segs:
+        if s.get("speaker") == actor_id and s.get("audio_path"):
+            s["audio_path"] = None
+            cleared += 1
+    await db.projects.update_one(
+        {"project_id": project_id},
+        {"$set": {"actors": actors, "segments": segs, "audio_mix_dirty": True,
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"ok": True, "actor_id": actor_id, "mood": new_val or None, "audio_cleared_for_segments": cleared}
+
+
 @api_router.patch("/projects/{project_id}/actors/{actor_id}/khmer-address")
 async def update_actor_khmer_address(project_id: str, actor_id: str, payload: dict, authorization: str = Header(None)):
     """Set/clear the Khmer term-of-address for one actor (ម៉ាក់, ពូ, មីង,
@@ -3915,14 +4008,7 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     # Try VoxCPM2 TTS
     if audio_seg is None and provider == "voxcpm" and actor:
         try:
-            vox_instruction = actor.get("voxcpm_instruction", "")
-            if not vox_instruction:
-                gender = actor.get("gender", "female")
-                char_name = actor.get("character_name") or actor.get("label") or ""
-                age = actor.get("age_category") or "adult"
-                vox_instruction = f"A {age} {'male' if gender == 'male' else 'female'} voice"
-                if char_name and "Male" not in char_name and "Female" not in char_name:
-                    vox_instruction += f", character: {char_name}"
+            vox_instruction = build_voxcpm_instruction(actor, seg)
             vox_ref = actor.get("voxcpm_reference_audio")
             vox_ref_path = None
             if vox_ref:
@@ -4611,19 +4697,18 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             # VoxCPM2 TTS (Free, 30 languages, voice cloning)
             if provider == "voxcpm":
                 actor_obj = next((a for a in actors if a.get("id") == speaker), {})
-                # Per-segment override values take precedence over actor-level values
-                vox_instruction = ov_voxcpm_instr if ov_voxcpm_instr is not None else actor_obj.get("voxcpm_instruction", "")
-                # Auto-differentiate voices by gender/character when no custom instruction
-                if not vox_instruction:
-                    gender = actor_obj.get("gender", "female")
-                    char_name = actor_obj.get("character_name") or actor_obj.get("label") or ""
-                    age = actor_obj.get("age_category") or "adult"
-                    if gender == "male":
-                        vox_instruction = f"A {age} male voice"
-                    else:
-                        vox_instruction = f"A {age} female voice"
-                    if char_name and "Male" not in char_name and "Female" not in char_name:
-                        vox_instruction += f", character: {char_name}"
+                # Per-segment override of the raw instruction text wins as the
+                # base; otherwise build a rich instruction (default-warm +
+                # actor mood + segment style).
+                if ov_voxcpm_instr is not None:
+                    # Treat the per-segment override as a custom base, then
+                    # still layer the segment style on top so users can keep
+                    # their custom direction AND a per-line mood.
+                    actor_for_build = dict(actor_obj)
+                    actor_for_build["voxcpm_instruction"] = ov_voxcpm_instr
+                    vox_instruction = build_voxcpm_instruction(actor_for_build, seg)
+                else:
+                    vox_instruction = build_voxcpm_instruction(actor_obj, seg)
                 # Reference audio: per-segment override wins over actor's reference.
                 # This is critical — without it, segments with a per-segment VoxCPM
                 # clone voice were silently using either the actor's auto-extracted

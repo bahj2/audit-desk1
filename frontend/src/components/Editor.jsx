@@ -2824,6 +2824,36 @@ const Editor = () => {
                                 }
                               }}
                             />
+                            {/* Actor mood preset — adds a delivery tag (soft /
+                                sweet / light / tender …) to the VoxCPM
+                                control_instruction for ALL of this actor's
+                                lines. Per-segment style still wins. */}
+                            <ActorMoodChip
+                              actor={actor}
+                              d={d}
+                              onSave={async (mood) => {
+                                if ((actor.mood || "") === (mood || "")) return;
+                                const updatedActors = actors.map(a => a.id === actor.id
+                                  ? { ...a, mood: mood || undefined }
+                                  : a);
+                                // Clear cached audio for this actor's segments so the
+                                // next Combine actually uses the new mood (UI mirror
+                                // of what the backend does on PATCH).
+                                const updatedSegs = segments.map(s => s.speaker === actor.id
+                                  ? { ...s, audio_path: null }
+                                  : s);
+                                setActors(updatedActors);
+                                setSegments(updatedSegs);
+                                try {
+                                  await axios.patch(`${API}/projects/${projectId}/actors/${actor.id}/mood`,
+                                    { mood: mood || "" }, { headers: { Authorization: `Bearer ${token}` } });
+                                  toast.success(mood ? `Mood: ${mood} — re-Combine to apply` : 'Mood cleared', { duration: 3000 });
+                                } catch (err) {
+                                  setActors(actors); setSegments(segments);
+                                  toast.error('Mood save failed — try again');
+                                }
+                              }}
+                            />
                           </div>
                         </div>
                         <button
@@ -3807,6 +3837,100 @@ const KhmerAddressChip = ({ actor, d, onSave }) => {
     </button>
   );
 };
+
+
+// ActorMoodChip — voice mood preset (ស្រទន់ / ផ្អែម / ស្រាល / ស្មោះ / អៀន / …).
+// Injects a delivery tag into the VoxCPM control_instruction for ALL of this
+// actor's lines. Per-segment style still wins. Pre-allowlisted Tailwind color
+// classes so JIT doesn't purge them.
+const ACTOR_MOODS = [
+  { id: "",            label: "No mood",   khmer: "",
+    cls: { dark: "bg-transparent border-zinc-700 border-dashed text-zinc-500 hover:text-zinc-300",
+           light: "bg-white border-zinc-300 border-dashed text-zinc-400 hover:text-zinc-700" } },
+  { id: "soft",        label: "Soft",      khmer: "ស្រទន់",
+    cls: { dark: "bg-rose-900/30 border-rose-700 text-rose-200",
+           light: "bg-rose-50 border-rose-300 text-rose-700" } },
+  { id: "sweet",       label: "Sweet",     khmer: "ផ្អែម",
+    cls: { dark: "bg-pink-900/30 border-pink-700 text-pink-200",
+           light: "bg-pink-50 border-pink-300 text-pink-700" } },
+  { id: "light",       label: "Light",     khmer: "ស្រាល",
+    cls: { dark: "bg-amber-900/30 border-amber-700 text-amber-200",
+           light: "bg-amber-50 border-amber-300 text-amber-700" } },
+  { id: "tender",      label: "Tender",    khmer: "ស្មោះ",
+    cls: { dark: "bg-fuchsia-900/30 border-fuchsia-700 text-fuchsia-200",
+           light: "bg-fuchsia-50 border-fuchsia-300 text-fuchsia-700" } },
+  { id: "warm",        label: "Warm",      khmer: "កក់ក្តៅ",
+    cls: { dark: "bg-orange-900/30 border-orange-700 text-orange-200",
+           light: "bg-orange-50 border-orange-300 text-orange-700" } },
+  { id: "shy",         label: "Shy",       khmer: "អៀន",
+    cls: { dark: "bg-violet-900/30 border-violet-700 text-violet-200",
+           light: "bg-violet-50 border-violet-300 text-violet-700" } },
+  { id: "playful",     label: "Playful",   khmer: "លេងសើច",
+    cls: { dark: "bg-sky-900/30 border-sky-700 text-sky-200",
+           light: "bg-sky-50 border-sky-300 text-sky-700" } },
+  { id: "serious",     label: "Serious",   khmer: "ធ្ងន់ធ្ងរ",
+    cls: { dark: "bg-slate-800 border-slate-600 text-slate-200",
+           light: "bg-slate-100 border-slate-300 text-slate-700" } },
+  { id: "elder_wise",  label: "Elder",     khmer: "បុរាណ",
+    cls: { dark: "bg-stone-800 border-stone-600 text-stone-200",
+           light: "bg-stone-100 border-stone-300 text-stone-700" } },
+  { id: "child",       label: "Child",     khmer: "កុមារ",
+    cls: { dark: "bg-yellow-900/30 border-yellow-700 text-yellow-200",
+           light: "bg-yellow-50 border-yellow-300 text-yellow-700" } },
+];
+
+const ActorMoodChip = ({ actor, d, onSave }) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [open]);
+
+  const current = (actor.mood || "").toLowerCase();
+  const meta = ACTOR_MOODS.find(m => m.id === current) || ACTOR_MOODS[0];
+  const hasMood = !!current;
+  const pillClass = d ? meta.cls.dark : meta.cls.light;
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        onClick={(e) => { e.stopPropagation(); setOpen(o => !o); }}
+        data-testid={`actor-mood-${actor.id}`}
+        title="Voice mood — applies to ALL of this actor's lines as a VoxCPM delivery tag (per-segment style still wins)"
+        className={`text-[10px] font-medium px-1.5 py-0.5 rounded border transition-colors flex items-center gap-0.5 ${pillClass}`}
+      >
+        <span className="text-[9px] opacity-70">🎭</span>
+        {hasMood ? `${meta.label} ${meta.khmer}` : '+ Mood'}
+      </button>
+      {open && (
+        <div
+          data-testid={`actor-mood-menu-${actor.id}`}
+          className={`absolute z-50 mt-1 min-w-[180px] rounded-md shadow-lg p-1 border ${d ? 'bg-zinc-900 border-zinc-700' : 'bg-white border-zinc-200'}`}
+        >
+          {ACTOR_MOODS.map(m => (
+            <button
+              key={m.id || 'none'}
+              onClick={(e) => { e.stopPropagation(); setOpen(false); onSave(m.id); }}
+              data-testid={`actor-mood-opt-${actor.id}-${m.id || 'none'}`}
+              className={`w-full text-left text-[11px] px-2 py-1 rounded flex items-center justify-between gap-2 transition-colors ${
+                current === m.id
+                  ? (d ? 'bg-zinc-700 text-white' : 'bg-zinc-100 text-zinc-900')
+                  : (d ? 'text-zinc-300 hover:bg-zinc-800' : 'text-zinc-700 hover:bg-zinc-50')
+              }`}
+            >
+              <span className="font-medium">{m.label || '— No mood'}</span>
+              {m.khmer && <span className={`text-[10px] ${d ? 'text-zinc-400' : 'text-zinc-500'}`}>{m.khmer}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 
 const TimelineBar = ({ segments, duration, currentTime, activeIdx, getSpeakerColor, onSeek, onSegmentClick, isDark }) => {
   const barRef = useRef(null);
