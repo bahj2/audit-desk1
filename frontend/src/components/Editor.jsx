@@ -40,7 +40,7 @@ const Editor = () => {
   const [videoUrl, setVideoUrl] = useState(null);
   const [burnSubs, setBurnSubs] = useState(false);
   const [bgVolume, setBgVolume] = useState(100);
-  const [voiceVolume, setVoiceVolume] = useState(100);
+  const [voiceVolume, setVoiceVolume] = useState(85);
   const [voiceDuck, setVoiceDuck] = useState(true);
   const [studioPolish, setStudioPolish] = useState(true);
   const [extractingBg, setExtractingBg] = useState(false);
@@ -2337,10 +2337,10 @@ const Editor = () => {
             )}
 
             {segments.some(s => s.translated || s.custom_audio) && (
-              <div className={`rounded-sm p-3 border ${d?'bg-zinc-800 border-zinc-700':'bg-zinc-50 border-zinc-200'}`}>
+              <div className={`rounded-md p-3 border ${d?'bg-zinc-800/60 border-zinc-700':'bg-zinc-50 border-zinc-200'}`}>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className={`text-[10px] font-bold uppercase tracking-wider ${d?'text-zinc-400':'text-zinc-500'}`}>Dubbed Voice Volume</span>
-                  <span className={`text-[10px] font-bold ${voiceVolume === 100 ? (d?'text-emerald-400':'text-emerald-600') : voiceVolume < 100 ? (d?'text-amber-400':'text-amber-600') : (d?'text-cyan-400':'text-cyan-600')}`}>
+                  <span className={`text-[10px] font-medium uppercase tracking-[0.14em] ${d?'text-zinc-400':'text-zinc-500'}`}>Clone Voice Volume</span>
+                  <span className={`text-[10px] font-bold font-mono tabular-nums ${voiceVolume === 100 ? (d?'text-emerald-400':'text-emerald-600') : voiceVolume < 100 ? (d?'text-amber-400':'text-amber-600') : (d?'text-cyan-400':'text-cyan-600')}`}>
                     {voiceVolume}%
                   </span>
                 </div>
@@ -2351,8 +2351,34 @@ const Editor = () => {
                 <div className="flex justify-between text-[9px] text-zinc-400 mt-0.5">
                   <span>Soft</span><span>Normal</span><span>Loud</span>
                 </div>
-                <p className={`text-[9px] mt-1 ${d?'text-zinc-600':'text-zinc-400'}`}>
-                  {voiceVolume < 90 ? 'Voice softer — music stays clear' : voiceVolume > 110 ? 'Voice louder — emphasizes speech' : 'Balanced with background music'}
+                {/* One-click presets so the user doesn't have to fiddle the slider */}
+                <div className="flex gap-1 mt-1.5" data-testid="voice-volume-presets">
+                  {[
+                    { v: 75,  label: "Quiet",    khmer: "ស្ងាត់" },
+                    { v: 85,  label: "Soft",     khmer: "ស្រាល" },
+                    { v: 100, label: "Normal",   khmer: "ធម្មតា" },
+                    { v: 115, label: "Strong",   khmer: "ខ្លាំង" },
+                  ].map(p => (
+                    <button
+                      key={p.v}
+                      onClick={() => setVoiceVolume(p.v)}
+                      data-testid={`voice-volume-preset-${p.v}`}
+                      title={`${p.label} (${p.khmer}) — ${p.v}%`}
+                      className={`flex-1 text-[9px] font-medium px-1 py-0.5 rounded transition-colors ${
+                        voiceVolume === p.v
+                          ? (d ? 'bg-purple-700 text-white' : 'bg-purple-600 text-white')
+                          : (d ? 'bg-zinc-700 text-zinc-300 hover:bg-zinc-600' : 'bg-white border border-zinc-200 text-zinc-600 hover:border-zinc-400')
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <p className={`text-[9px] mt-1.5 ${d?'text-zinc-500':'text-zinc-400'}`}>
+                  {voiceVolume < 80 ? 'Quiet — clone voice sits behind music (good for cinematic scenes)'
+                    : voiceVolume < 95 ? 'Soft — recommended default for clone voices · ស្រាល'
+                    : voiceVolume <= 105 ? 'Normal — clone equal to original level'
+                    : 'Strong — clone forward over the music'}
                 </p>
               </div>
             )}
