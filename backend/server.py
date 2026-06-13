@@ -2067,7 +2067,7 @@ async def delete_project(project_id: str, authorization: str = Header(None)):
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     # Delete stored files (original, dubbed audio/video, background, extracted)
-    for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "lipsync_video_path", "bg_audio_path", "extracted_audio_path"]:
+    for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "bg_audio_path", "extracted_audio_path"]:
         file_path = project.get(key)
         if file_path:
             try:
@@ -2131,7 +2131,7 @@ async def delete_all_projects(authorization: str = Header(None)):
     deleted = 0
     for project in projects:
         pid = project.get("project_id", "")
-        for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "lipsync_video_path", "bg_audio_path", "extracted_audio_path"]:
+        for key in ["original_file_path", "dubbed_audio_path", "dubbed_video_path", "bg_audio_path", "extracted_audio_path"]:
             file_path = project.get(key)
             if file_path:
                 try:
@@ -5036,88 +5036,6 @@ async def generate_video(project_id: str, burn_subtitles: bool = Query(False), a
 
     asyncio.create_task(_generate_video_background())
     return {"status": "processing", "message": "Generating video in background. Check progress bar."}
-
-# ============================================================
-# LIP-SYNC (Wav2Lip on Colab GPU) — make the mouth follow the dubbed audio
-# ============================================================
-def _call_colab_lipsync(video_bytes: bytes, audio_bytes: bytes) -> bytes:
-    """POST original video + dubbed audio to the Colab Wav2Lip /lipsync endpoint.
-    Returns the lip-synced MP4 bytes. Raises on failure."""
-    import requests
-    if not COLAB_GPU_URL:
-        raise RuntimeError("COLAB_GPU_URL not configured")
-    headers = {"ngrok-skip-browser-warning": "1"}
-    if COLAB_GPU_SECRET:
-        headers["X-Voxidub-Secret"] = COLAB_GPU_SECRET
-    files = {
-        "video": ("face.mp4", io.BytesIO(video_bytes), "video/mp4"),
-        "audio": ("voice.wav", io.BytesIO(audio_bytes), "audio/wav"),
-    }
-    r = requests.post(f"{COLAB_GPU_URL}/lipsync", files=files, headers=headers, timeout=1800)
-    if r.status_code != 200 or not r.content:
-        raise RuntimeError(f"Colab /lipsync returned {r.status_code}: {r.text[:300]}")
-    return r.content
-
-
-@api_router.post("/projects/{project_id}/lipsync")
-async def project_lipsync(project_id: str, authorization: str = Header(None)):
-    """Run Wav2Lip lip-sync on the Colab GPU so the actor's mouth follows the
-    dubbed Khmer audio. Requires a completed dub (dubbed video + audio).
-    Runs in the background; poll the project for `lipsync_status` / `lipsync_video_path`."""
-    user = await get_current_user(authorization)
-    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    if project.get("file_type") != "video":
-        raise HTTPException(status_code=400, detail="Lip-sync needs a video project")
-    if not project.get("original_file_path"):
-        raise HTTPException(status_code=400, detail="No source video")
-    if not project.get("dubbed_audio_path"):
-        raise HTTPException(status_code=400, detail="No dubbed audio yet. Run Combine first.")
-    if not COLAB_GPU_URL:
-        raise HTTPException(status_code=400, detail="Colab GPU not configured. Lip-sync needs the GPU helper notebook running.")
-    if project.get("lipsync_status") == "lipsyncing":
-        return {"status": "processing", "message": "Lip-sync already running. Please wait."}
-
-    await db.projects.update_one(
-        {"project_id": project_id},
-        {"$set": {"lipsync_status": "lipsyncing", "lipsync_error": None, "updated_at": datetime.now(timezone.utc).isoformat()}}
-    )
-    queue_status[project_id] = {"position": 0, "status": "lipsyncing", "step": "wav2lip"}
-
-    async def _lipsync_background():
-        try:
-            video_bytes, _ = get_object(project["original_file_path"])
-            audio_bytes, _ = get_object(project["dubbed_audio_path"])
-            logger.info(f"Lip-sync: sending {len(video_bytes)//1024}KB video + {len(audio_bytes)//1024}KB audio to Colab Wav2Lip…")
-            loop = asyncio.get_event_loop()
-            out_bytes = await loop.run_in_executor(None, lambda: _call_colab_lipsync(video_bytes, audio_bytes))
-            storage_path = f"{APP_NAME}/video/{user.user_id}/{project_id}/lipsync_{uuid.uuid4().hex}.mp4"
-            old = project.get("lipsync_video_path")
-            if old:
-                try:
-                    p = Path(str(LOCAL_STORAGE_DIR)) / old if not str(old).startswith("/") else Path(old)
-                    if p.exists() and p.is_file():
-                        p.unlink()
-                except Exception:
-                    pass
-            result = put_object(storage_path, out_bytes, "video/mp4")
-            await db.projects.update_one(
-                {"project_id": project_id},
-                {"$set": {"lipsync_video_path": result["path"], "lipsync_status": "done", "updated_at": datetime.now(timezone.utc).isoformat()}}
-            )
-            queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}
-            logger.info(f"Lip-sync complete: {result['path']} ({len(out_bytes)//1024}KB)")
-        except Exception as e:
-            logger.error(f"Lip-sync error: {e}")
-            await db.projects.update_one(
-                {"project_id": project_id},
-                {"$set": {"lipsync_status": "error", "lipsync_error": str(e)[:300], "updated_at": datetime.now(timezone.utc).isoformat()}}
-            )
-            queue_status[project_id] = {"position": 0, "status": "error", "step": "error"}
-
-    asyncio.create_task(_lipsync_background())
-    return {"status": "processing", "message": "Lip-sync started on Colab GPU. This can take a few minutes."}
 
 @api_router.get("/projects/{project_id}/filmstrip")
 async def project_filmstrip(project_id: str, count: int = Query(80), auth: str = Query(None), authorization: str = Header(None)):

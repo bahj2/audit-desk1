@@ -696,57 +696,6 @@ const Editor = () => {
     finally { setProcessingMsg(null); }
   };
 
-  const lipSync = async () => {
-    if (project?.file_type !== 'video') { toast.error("This project has no video."); return; }
-    if (processingMsg) { toast.info("Already processing — please wait…"); return; }
-    if (!project?.dubbed_audio_path) { toast.error("Run Combine first — lip-sync needs the dubbed audio."); return; }
-    setProcessingMsg("Lip-sync — making the mouth follow the Khmer voice (Wav2Lip on GPU)…");
-    startProgressPoll();
-    try {
-      try {
-        await axios.post(`${API}/projects/${projectId}/lipsync`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 60000 });
-      } catch (e) {
-        const status = e.response?.status;
-        if (status && ![502, 503, 504].includes(status) && e.code !== "ECONNABORTED") {
-          toast.error(`Couldn't start lip-sync: ${e.response?.data?.detail || e.message}`);
-          return;
-        }
-      }
-      // Poll up to ~20 min (Wav2Lip on free Colab T4 is ~4-5min per minute of video)
-      let done = false;
-      for (let i = 0; i < 400; i++) {
-        await new Promise(r => setTimeout(r, 3000));
-        try {
-          const cur = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 12000 });
-          if (cur.data?.lipsync_status === "error") {
-            toast.error(`Lip-sync failed: ${(cur.data?.lipsync_error || "").slice(0, 160)}`, { duration: 9000 });
-            return;
-          }
-          if (cur.data?.lipsync_status === "done" && cur.data?.lipsync_video_path) {
-            setProject(cur.data);
-            loadFile(cur.data.lipsync_video_path, 'video');
-            done = true;
-            break;
-          }
-          try {
-            const status = await axios.get(`${API}/projects/${projectId}/queue-status`, { headers: { Authorization: `Bearer ${token}` }, timeout: 8000 });
-            setProgressInfo(status.data);
-          } catch { /* non-fatal */ }
-        } catch { /* keep polling */ }
-      }
-      if (done) {
-        toast.success("👄 Lip-sync ready! The mouth now follows the Khmer voice.", { duration: 6000 });
-        sendNotification("VoxiDub", "Your lip-synced video is ready!");
-        setTimeout(() => { try { dubbedVideoRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); } catch {} }, 500);
-      } else {
-        toast.error("Lip-sync is taking too long. Check that your Colab GPU notebook is running, then try again.");
-      }
-    } finally {
-      setProcessingMsg(null);
-      stopProgressPoll();
-    }
-  };
-
   const updateActor = async (actorId, field, value) => {
     let updated = actors.map(a => a.id === actorId ? { ...a, [field]: value } : a);
     let updatedSegs = segments;
@@ -2531,26 +2480,6 @@ const Editor = () => {
                 <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
                   1 click = mix all cached voices + background music → render & preview video
                 </p>
-
-                {/* Lip-Sync: make the mouth follow the Khmer voice (Wav2Lip on Colab GPU) */}
-                {project?.dubbed_video_path && (
-                  <>
-                    <button
-                      onClick={lipSync}
-                      disabled={!!processingMsg}
-                      data-testid="lipsync-btn"
-                      className={`w-full py-2.5 border text-xs font-bold rounded-sm transition-all disabled:opacity-40 flex items-center justify-center gap-1.5 ${
-                        d ? 'bg-pink-500/10 border-pink-500/50 text-pink-300 hover:bg-pink-500/20'
-                          : 'bg-pink-50 border-pink-300 text-pink-700 hover:bg-pink-100'
-                      }`}
-                    >
-                      👄 Lip-Sync (mouth follows Khmer)
-                    </button>
-                    <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
-                      Wav2Lip on your Colab GPU · needs the updated GPU notebook running
-                    </p>
-                  </>
-                )}
               </>
             )}
 
