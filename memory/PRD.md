@@ -20,7 +20,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 
 ### Session 2026-06-13 (Restore after fresh-container reset + Remove Wav2Lip):
 - [x] **Recreated missing `backend/.env`** with user-provided keys (EMERGENT_LLM_KEY, ELEVENLABS, GOOGLE_CLOUD_API_KEY, CAMB, GOOGLE_TTS, GOOGLE_CLOUD_TTS, GEMINI_TTS, TELEGRAM_BOT_TOKEN, HF_TOKEN, COLAB_GPU_URL, GPU_HELPER_URL, COLAB_GPU_SECRET, USE_LOCAL_WHISPER/TRANSLATE, WHISPER_MODEL_SIZE=large-v3-turbo).
-- [x] **Recreated `frontend/.env`** with new preview URL `https://my-project-check-2.preview.emergentagent.com`.
+- [x] **Recreated `frontend/.env`** with new preview URL `https://check-this-25.preview.emergentagent.com`.
 - [x] **Services back up** — `GET /api/` → `{"message":"VoxiDub API"}`; frontend landing page renders.
 - [x] **HF token verified loaded**; SpeechBrain ECAPA loaded successfully.
 - [x] **Removed Wav2Lip / Lip-Sync feature end-to-end** — final output is now "Combine Clone Voice + Background Music + Video" only.
@@ -28,6 +28,13 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
     - Frontend (`Editor.jsx`): removed `lipSync()` orchestrator (poller/toasts/error handling) + the pink "👄 Lip-Sync (mouth follows Khmer)" button under Combine. Combine remains the final action.
     - Colab notebook (`/app/colab/voxidub_gpu.ipynb`): removed Wav2Lip setup cell (clone Rudrabha/Wav2Lip, librosa patch, checkpoint downloads) + `/lipsync` FastAPI endpoint. Notebook header and `print('FastAPI app ready …')` updated. Endpoints now: `/health`, `/separate`, `/diarize`.
     - User needs to re-run the updated notebook to pick up the slimmer GPU helper.
+
+### Session 2026-06-21 (Restore after fresh-container reset — "check this project"):
+- [x] Diagnosed: backend STOPPED + frontend FATAL caused by MISSING `.env` files (lost on container reset; both gitignored). Stale frontend log showed an `onAfterSetupMiddleware` webpack error but that was from a previous state — installed webpack-dev-server is 4.15.2 (compatible).
+- [x] Recreated `backend/.env` with MONGO_URL=mongodb://localhost:27017, DB_NAME=test_database, EMERGENT_LLM_KEY (fetched via Emergent universal key → translation pipeline works).
+- [x] Recreated `frontend/.env` with REACT_APP_BACKEND_URL=https://check-this-25.preview.emergentagent.com.
+- [x] Services back up — `GET /api/` → {"message":"VoxiDub API"}; SpeechBrain ECAPA loaded; frontend compiles + landing page renders (HTTP 200).
+- [ ] AWAITING USER: secret keys lost on reset and NOT restored yet — GEMINI_TTS_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, HF_TOKEN, VOXCPM_SERVER_URL, COLAB_GPU_URL/COLAB_GPU_SECRET. Auth (email/pwd + Emergent Google OAuth) works without keys.
 
 ## Upcoming Tasks
 - [ ] User to re-launch Colab notebook to restore GPU offload (Demucs/pyannote/Wav2Lip) — without it, those steps fall back to CPU.
