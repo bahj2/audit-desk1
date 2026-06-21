@@ -36,6 +36,11 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Services back up — `GET /api/` → {"message":"VoxiDub API"}; SpeechBrain ECAPA loaded; frontend compiles + landing page renders (HTTP 200).
 - [ ] AWAITING USER: secret keys lost on reset and NOT restored yet — GEMINI_TTS_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, HF_TOKEN, VOXCPM_SERVER_URL, COLAB_GPU_URL/COLAB_GPU_SECRET. Auth (email/pwd + Emergent Google OAuth) works without keys.
 
+### Session 2026-06-21 (Colab notebook ngrok fix):
+- [x] Verified Cell 5 (/separate FastAPI logic) is CORRECT — reproduced its exact code path locally on demucs 4.0.1 / torch 2.11 / numpy 2.4, ran clean (no bug). pyannote 4.0 `token=` param in Cell 4 also confirmed correct.
+- [x] Root-caused GPU helper "DOWN (404)": Cell 6 used `ngrok.connect(8000,'http')` (RANDOM url) while backend .env points to fixed `denial-freckled-punk.ngrok-free.dev`.
+- [x] Patched `colab/voxidub_gpu.ipynb`: added `NGROK_DOMAIN` config var (Cell 1) + Cell 6 now binds `ngrok.connect(8000, domain=NGROK_DOMAIN)` with safe fallback to random URL. User must re-run notebook (Runtime > Run all) to bring GPU helper up at the static domain.
+
 ## Upcoming Tasks
 - [ ] User to re-launch Colab notebook to restore GPU offload (Demucs/pyannote/Wav2Lip) — without it, those steps fall back to CPU.
 - [ ] KiriTTS Content Flagged Limits (Smart Fallback) (P0)
