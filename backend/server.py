@@ -3856,6 +3856,124 @@ async def preview_tts(project_id: str, req: PreviewRequest, authorization: str =
         if os.path.exists(tts_path):
             os.unlink(tts_path)
 
+
+class AutoSyncRequest(BaseModel):
+    max_speed: float = 1.8   # never speed a line beyond this (keeps it intelligible)
+    min_speed: float = 1.0   # 1.0 = never slow a short line down; set < 1 to allow slow-down
+    headroom: float = 0.97   # use 97% of the slot so a line doesn't butt right up to the next
+    use_gap: bool = True     # let a line use the silent gap before the next line starts
+
+
+@api_router.post("/projects/{project_id}/auto-sync-timing")
+async def auto_sync_timing(project_id: str, req: Optional[AutoSyncRequest] = None, authorization: str = Header(None)):
+    """Opt-in timing sync. Measures each line's natural spoken length with FREE
+    Edge TTS, then writes the per-segment `speed` slider so the dubbed line fits
+    its time slot (the gap up to the next line). Non-destructive: it only fills
+    the editable speed sliders — the user still reviews/tweaks, then regenerates."""
+    import edge_tts
+    from pydub import AudioSegment
+    if req is None:
+        req = AutoSyncRequest()
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    segments = project.get("segments", [])
+    if not segments:
+        raise HTTPException(status_code=400, detail="No segments to sync")
+    n = len(segments)
+    if n > 400:
+        raise HTTPException(status_code=400, detail="Too many segments for inline auto-sync (max 400)")
+    target_lang = project.get("target_language", "km")
+
+    max_speed = max(1.0, min(3.0, float(req.max_speed or 1.8)))
+    min_speed = max(0.5, min(1.0, float(req.min_speed or 1.0)))
+    headroom = max(0.5, min(1.0, float(req.headroom or 0.97)))
+
+    sem = asyncio.Semaphore(8)
+
+    async def measure(i):
+        seg = segments[i]
+        text = (seg.get("translated") or "").strip()
+        start = float(seg.get("start", 0) or 0)
+        end = float(seg.get("end", 0) or 0)
+        own_ms = max(0, int(round((end - start) * 1000)))
+        if req.use_gap and i + 1 < n:
+            nxt = float(segments[i + 1].get("start", 0) or 0)
+            avail_ms = max(own_ms, int(round((nxt - start) * 1000)))
+        else:
+            avail_ms = own_ms
+        out = {"index": i, "available_ms": avail_ms, "natural_ms": 0, "speed": 1.0, "skipped": False}
+        if not text or avail_ms <= 0:
+            out["skipped"] = True
+            return out
+        gender = seg.get("gender", "female")
+        try:
+            edge_voice = get_edge_voice(target_lang, gender)
+        except Exception:
+            edge_voice = get_edge_voice(target_lang, "female")
+        path = os.path.join(tempfile.gettempdir(), f"sync_{uuid.uuid4().hex}.mp3")
+        try:
+            async with sem:
+                comm = edge_tts.Communicate(text, voice=edge_voice)
+                await comm.save(path)
+            natural_ms = len(AudioSegment.from_file(path))
+        except Exception as e:
+            logger.warning(f"auto-sync: measure failed for segment {i}: {str(e)[:120]}")
+            out["skipped"] = True
+            return out
+        finally:
+            if os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        target_ms = max(1, int(avail_ms * headroom))
+        speed = natural_ms / target_ms
+        speed = round(max(min_speed, min(max_speed, speed)), 2)
+        out["natural_ms"] = natural_ms
+        out["speed"] = speed
+        return out
+
+    results = await asyncio.gather(*[measure(i) for i in range(n)])
+
+    adjusted = 0
+    sped_up = 0
+    for r in results:
+        if r["skipped"]:
+            continue
+        idx = r["index"]
+        new_speed = r["speed"]
+        try:
+            old_speed = float(segments[idx].get("speed", 1.0) or 1.0)
+        except (TypeError, ValueError):
+            old_speed = 1.0
+        segments[idx]["speed"] = new_speed
+        if abs(new_speed - old_speed) >= 0.02:
+            adjusted += 1
+        if new_speed > 1.01:
+            sped_up += 1
+
+    await db.projects.update_one(
+        {"project_id": project_id},
+        {"$set": {"segments": segments, "audio_mix_dirty": True,
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+
+    return {
+        "status": "ok",
+        "total_segments": n,
+        "adjusted": adjusted,
+        "sped_up": sped_up,
+        "segments": segments,
+        "details": [
+            {"index": r["index"], "natural_ms": r["natural_ms"],
+             "available_ms": r["available_ms"], "speed": r["speed"]}
+            for r in results if not r["skipped"]
+        ],
+    }
+
+
 # Generate timestamp-aligned audio
 
 # ── Async regenerate job store ────────────────────────────────────────────
