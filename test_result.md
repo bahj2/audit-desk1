@@ -53,16 +53,23 @@ backend:
 
 frontend:
   - task: "Auto-Sync Timing button in editor"
-    implemented: false
+    implemented: true
     working: "NA"
-    file: "/app/frontend/src/components"
+    file: "/app/frontend/src/components/Editor.jsx"
     stuck_count: 0
     priority: "high"
-    needs_retesting: false
+    needs_retesting: true
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "Not yet built. Will add after backend is verified and user approves frontend work."
+        comment: |
+          Built. Added autoSyncTiming() calling POST /auto-sync-timing, and a sky-blue
+          "🪄 Auto-Sync Timing (fit dub to original)" button above "Generate Audio (Smart)".
+          Also fixed a pre-existing display bug: per-segment SPEED <select> compared numeric
+          speeds as strings (showed 0.5x for value 1.0) — added fmtSpeed() normalizer and
+          expanded options to 0.1 steps (0.5–2.0). Self-verified via screenshot: before=1.0x,
+          after clicking, the long Khmer line shows 1.8x (amber), others stay 1.0x. Awaiting
+          user decision on automated frontend testing.
 
 metadata:
   created_by: "main_agent"

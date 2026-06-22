@@ -24,6 +24,13 @@ const useProjectId = () => {
   return { projectId: parts[parts.length - 1] };
 };
 
+// Normalize a segment speed (number OR string) to a 1-decimal string like "1.0"
+// so it always matches the <option> values in the per-segment speed dropdown.
+const fmtSpeed = (v) => {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n.toFixed(1) : '1.0';
+};
+
 const Editor = () => {
   const { token, isDark } = useAuth();
   const d = isDark;
@@ -375,6 +382,45 @@ const Editor = () => {
       }
     }
     finally { setProcessingMsg(null); stopProgressPoll(); }
+  };
+
+  // Auto-Sync Timing: ask the backend to measure each translated line's natural
+  // length and write the per-segment speed slider so the dub fits its time slot.
+  // Non-destructive — the user reviews/tweaks the sliders, then Generate Audio.
+  const autoSyncTiming = async () => {
+    if (!segments.some(s => s.translated)) {
+      toast.error("Translate the segments first, then run Auto-Sync.");
+      return;
+    }
+    setProcessingMsg("Auto-syncing timing… (measuring each line)");
+    try {
+      const r = await axios.post(
+        `${API}/projects/${projectId}/auto-sync-timing`,
+        {},
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 120000 }
+      );
+      if (r.data?.segments) setSegments(r.data.segments);
+      const sped = r.data?.sped_up ?? 0;
+      const total = r.data?.total_segments ?? 0;
+      toast.success(
+        sped > 0
+          ? `Timing synced — sped up ${sped}/${total} line${sped === 1 ? "" : "s"} to fit. Review the speed sliders, then Generate Audio.`
+          : `Timing checked — all ${total} line${total === 1 ? "" : "s"} already fit their slots.`,
+        { duration: 5000 }
+      );
+    } catch (e) {
+      const msg = e.response?.data?.detail || e.message || "";
+      const status = e.response?.status;
+      if (status === 404) {
+        toast.error("This project was not found.");
+      } else if (e.code === "ECONNABORTED") {
+        toast.error("Auto-Sync timed out — try again, or use fewer/shorter segments.");
+      } else {
+        toast.error("Auto-Sync failed: " + msg);
+      }
+    } finally {
+      setProcessingMsg(null);
+    }
   };
 
   // One-click "Upgrade & Generate with my Clone" flow:
@@ -2469,6 +2515,14 @@ const Editor = () => {
 
             {segments.some(s => s.translated || s.custom_audio) && (
               <>
+                <button onClick={autoSyncTiming} disabled={!!processingMsg} data-testid="auto-sync-timing-btn"
+                  className={`w-full py-2.5 border text-xs font-semibold rounded-sm transition-all disabled:opacity-40 ${d ? 'bg-sky-500/10 border-sky-500/40 text-sky-300 hover:bg-sky-500/20' : 'bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100'}`}>
+                  🪄 Auto-Sync Timing (fit dub to original)
+                </button>
+                <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
+                  Sets per-line speed so the dub fits its time slot — review sliders, then Generate Audio
+                </p>
+
                 <button onClick={() => generateAudio(false)} disabled={!!processingMsg} data-testid="generate-audio-btn"
                   className={`w-full py-2.5 border text-xs font-semibold rounded-sm transition-all disabled:opacity-40 ${d ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20' : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'}`}>
                   <SpeakerHigh className="w-3.5 h-3.5 inline mr-1" /> Generate Audio (Smart)
@@ -3251,21 +3305,28 @@ const Editor = () => {
                           )}
                         </td>
                         <td className="px-2 py-2.5 text-center">
-                          <select value={seg.speed || '1.0'} data-testid={`segment-speed-${idx}`}
+                          <select value={fmtSpeed(seg.speed)} data-testid={`segment-speed-${idx}`}
                             onChange={(e) => updateSegment(idx, "speed", e.target.value)}
                             className={`text-[9px] px-1 py-0.5 border rounded outline-none cursor-pointer ${
-                              seg.speed && seg.speed !== '1.0'
+                              fmtSpeed(seg.speed) !== '1.0'
                                 ? (d ? 'bg-amber-900/30 border-amber-700/40 text-amber-300' : 'bg-amber-50 border-amber-300 text-amber-700')
                                 : (d ? 'bg-zinc-800 border-zinc-700 text-zinc-400' : 'bg-zinc-50 border-zinc-200 text-zinc-500')
                             }`}>
                             <option value="0.5">0.5x</option>
+                            <option value="0.6">0.6x</option>
                             <option value="0.7">0.7x</option>
                             <option value="0.8">0.8x</option>
                             <option value="0.9">0.9x</option>
                             <option value="1.0">1.0x</option>
                             <option value="1.1">1.1x</option>
                             <option value="1.2">1.2x</option>
+                            <option value="1.3">1.3x</option>
+                            <option value="1.4">1.4x</option>
                             <option value="1.5">1.5x</option>
+                            <option value="1.6">1.6x</option>
+                            <option value="1.7">1.7x</option>
+                            <option value="1.8">1.8x</option>
+                            <option value="1.9">1.9x</option>
                             <option value="2.0">2.0x</option>
                           </select>
                         </td>

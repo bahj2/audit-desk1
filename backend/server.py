@@ -3930,7 +3930,8 @@ async def auto_sync_timing(project_id: str, req: Optional[AutoSyncRequest] = Non
                     pass
         target_ms = max(1, int(avail_ms * headroom))
         speed = natural_ms / target_ms
-        speed = round(max(min_speed, min(max_speed, speed)), 2)
+        # Snap to 0.1 steps so the value matches the editor's speed dropdown options.
+        speed = round(max(min_speed, min(max_speed, speed)), 1)
         out["natural_ms"] = natural_ms
         out["speed"] = speed
         return out

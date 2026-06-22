@@ -53,5 +53,6 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [ ] Perplexity AI evaluation (P2)
 
 ## Future Tasks
+- [x] Auto-Sync Timing ("fit dub to original") DONE — opt-in. Backend POST /api/projects/{id}/auto-sync-timing measures each translated line's natural length via free Edge TTS, computes per-segment speed to fit its slot (gap to next line), snaps to 0.1 steps, clamps [min..max] (1.0..1.8 default), writes seg["speed"], sets audio_mix_dirty. Non-destructive (fills the existing editable speed dropdown). Frontend: sky-blue button above Generate Audio + fixed speed-dropdown display bug (fmtSpeed + 0.1-step options). Backend tested 6/6 by testing agent; frontend self-verified via screenshot (long Khmer line -> 1.8x). Test fixtures: scripts/seed_autosync_test.py (session test_session_autosync_001, project proj-autosync-001).
 - [ ] Auto-speed segment detection based on text length and duration (P1)
 - [ ] Hybrid Vision + Voice Pipeline (Gemini Vision) (P2)
