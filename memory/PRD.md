@@ -43,6 +43,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] BULLETPROOFED Cell 5: removed `from scipy.signal import resample` (the exact line in user's traceback) and replaced resample with torch `F.interpolate` — so Cell 5 imports/runs even if numpy/scipy is still mismatched. Verified end-to-end locally (demucs.apply does NOT pull scipy; torch resample 48k->44.1k OK; /separate output correct). Notebook saved + valid (nbformat 4, 7 cells) for user download.
 
 ## Upcoming Tasks
+- [x] GPU offload RESTORED & VERIFIED — user re-ran patched notebook; helper live at static domain https://denial-freckled-punk.ngrok-free.dev on Tesla T4 (cuda:true). Backend keep-alive flipped DOWN(404) -> WARM. /health auth (X-Voxidub-Secret) works. Demucs vocal-removal + pyannote diarize now run on GPU instead of CPU.
 - [ ] User to re-launch Colab notebook to restore GPU offload (Demucs/pyannote/Wav2Lip) — without it, those steps fall back to CPU.
 - [ ] KiriTTS Content Flagged Limits (Smart Fallback) (P0)
 - [ ] Gemini Quota Exhaustion (429) fallback UX (P2)
