@@ -40,7 +40,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Verified Cell 5 (/separate FastAPI logic) is CORRECT — reproduced its exact code path locally on demucs 4.0.1 / torch 2.11 / numpy 2.4, ran clean (no bug). pyannote 4.0 `token=` param in Cell 4 also confirmed correct.
 - [x] Root-caused GPU helper "DOWN (404)": Cell 6 used `ngrok.connect(8000,'http')` (RANDOM url) while backend .env points to fixed `denial-freckled-punk.ngrok-free.dev`.
 - [x] Patched `colab/voxidub_gpu.ipynb`: added `NGROK_DOMAIN` config var (Cell 1) + Cell 6 now binds `ngrok.connect(8000, domain=NGROK_DOMAIN)` with safe fallback to random URL. User must re-run notebook (Runtime > Run all) to bring GPU helper up at the static domain.
-- [x] FIXED user's ACTUAL Colab error (Cell 5 `from scipy.signal import resample` → `numpy._core._multiarray_umath has no attribute '_blas_supports_fpe'`). Root cause: pyannote/Colab left a half-upgraded numpy (py files >=2.3 vs older C-ext). Patched Cell 3 to force-reinstall a matched pair `numpy==2.2.6` + `scipy==1.15.3` as the LAST install (numpy first imported in Cell 4, so no restart needed on fresh run). Verified pair resolves cleanly.
+- [x] BULLETPROOFED Cell 5: removed `from scipy.signal import resample` (the exact line in user's traceback) and replaced resample with torch `F.interpolate` — so Cell 5 imports/runs even if numpy/scipy is still mismatched. Verified end-to-end locally (demucs.apply does NOT pull scipy; torch resample 48k->44.1k OK; /separate output correct). Notebook saved + valid (nbformat 4, 7 cells) for user download.
 
 ## Upcoming Tasks
 - [ ] User to re-launch Colab notebook to restore GPU offload (Demucs/pyannote/Wav2Lip) — without it, those steps fall back to CPU.
