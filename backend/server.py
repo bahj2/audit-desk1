@@ -2257,6 +2257,15 @@ async def _ensure_live_gpu(user: "User"):
     return status
 
 
+@api_router.post("/admin/cleanup-now")
+async def cleanup_now(authorization: str = Header(None), retention_hours: float = 6.0):
+    """Trigger one disk-cleanup sweep immediately (frees media for idle projects;
+    keeps segments/translations). Pass retention_hours=0 to force-clean now (testing)."""
+    user = await get_current_user(authorization)
+    freed = await _media_cleanup_sweep(max(0.0, retention_hours), user_id=user.user_id)
+    return {"freed": freed, "retention_hours": retention_hours}
+
+
 # Project CRUD
 @api_router.post("/projects")
 async def create_project(project: ProjectCreate, authorization: str = Header(None)):
@@ -7320,9 +7329,90 @@ async def startup():
     # of a session doesn't pay the ~100s cold-start penalty.
     if COLAB_GPU_URL:
         asyncio.create_task(colab_keepalive_loop())
-    # Auto-cleanup DISABLED per user request — projects now persist forever
-    # until the user manually deletes them. Old code kept for reference.
-    # asyncio.create_task(auto_cleanup_old_projects())
+    # Disk saver: free heavy MEDIA files (NOT the user's work) for projects that
+    # have been inactive beyond MEDIA_RETENTION_HOURS, plus stale tools outputs.
+    # Whole-project deletion (auto_cleanup_old_projects, below) stays DISABLED.
+    asyncio.create_task(auto_cleanup_old_media())
+
+
+async def auto_cleanup_old_media():
+    """Loop wrapper around _media_cleanup_sweep — frees disk WITHOUT losing the
+    user's work (segments/translations are kept; only heavy media is removed).
+    Tunable via env MEDIA_RETENTION_HOURS / CLEANUP_INTERVAL_MIN."""
+    retention = float(os.environ.get("MEDIA_RETENTION_HOURS", "6"))
+    interval_min = float(os.environ.get("CLEANUP_INTERVAL_MIN", "30"))
+    await asyncio.sleep(60)  # let startup settle before first sweep
+    logger.info(f"Media auto-cleanup active — clearing media for projects idle > {retention}h every {interval_min}min")
+    while True:
+        freed = await _media_cleanup_sweep(retention)
+        if freed:
+            logger.info(f"Media auto-cleanup: cleared media for {freed} project(s) idle > {retention}h (work preserved)")
+        await asyncio.sleep(interval_min * 60)
+
+
+_MEDIA_FIELDS = ["original_file_path", "dubbed_audio_path", "dubbed_video_path",
+                 "extracted_audio_path", "bg_audio_path"]
+
+
+async def _media_cleanup_sweep(retention_hours: float, user_id: str = None) -> int:
+    """One disk-cleanup pass. Clears heavy MEDIA files (NOT segments/translations)
+    for projects whose `updated_at` is older than retention_hours, plus stale
+    tools-output files. Keeps the project doc + the user's work; sets media_expired
+    so the UI can prompt a re-upload. If user_id is given, only that user's projects
+    are swept (used by the on-demand endpoint). Returns count cleaned. Never raises."""
+    import time as _time
+    freed = 0
+    try:
+        cutoff_str = (datetime.now(timezone.utc) - timedelta(hours=retention_hours)).isoformat()
+        query = {
+            "updated_at": {"$lt": cutoff_str},
+            "$or": [{f: {"$nin": [None, ""]}} for f in _MEDIA_FIELDS],
+        }
+        if user_id:
+            query["user_id"] = user_id
+        projection = {"_id": 0, "project_id": 1, "user_id": 1}
+        projection.update({f: 1 for f in _MEDIA_FIELDS})
+        stale = await db.projects.find(query, projection).to_list(length=500)
+        for proj in stale:
+            unset = {}
+            for f in _MEDIA_FIELDS:
+                p = proj.get(f)
+                if p:
+                    try:
+                        delete_object(p)
+                    except Exception:
+                        pass
+                    unset[f] = ""
+            proj_dir = LOCAL_STORAGE_DIR / APP_NAME / "uploads" / str(proj.get("user_id", "")) / str(proj.get("project_id", ""))
+            if proj_dir.is_dir():
+                try:
+                    import shutil
+                    shutil.rmtree(proj_dir)
+                except Exception:
+                    pass
+            if unset:
+                await db.projects.update_one(
+                    {"project_id": proj["project_id"]},
+                    {"$unset": unset,
+                     "$set": {"media_expired": True, "audio_mix_dirty": True,
+                              "updated_at": datetime.now(timezone.utc).isoformat()}},
+                )
+                freed += 1
+        # Sweep stale tools-output downloads (global background pass only).
+        try:
+            if user_id is None and TOOLS_OUTPUT_DIR.is_dir():
+                now_ts = _time.time()
+                for f in TOOLS_OUTPUT_DIR.iterdir():
+                    if f.is_file() and (now_ts - f.stat().st_mtime) > retention_hours * 3600:
+                        try:
+                            f.unlink()
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+    except Exception as e:
+        logger.error(f"Media cleanup sweep error: {e}")
+    return freed
 
 
 async def auto_cleanup_old_projects():
