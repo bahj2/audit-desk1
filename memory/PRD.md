@@ -63,6 +63,8 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Frontend: GpuSettingsModal.jsx + "My GPU" button in Dashboard header. URL + secret inputs, "Test connection" (green=connected, shows GPU), Save. Compiles clean.
 - [x] Backend tested 8/8 PASS (incl. live Tesla T4 connect + secret-not-exposed security check). Frontend NOT yet UI-tested (awaiting user).
 - [ ] Phase 2 (future): add /transcribe to the user's Colab notebook so transcription also offloads off the owner's server CPU. Phase 1 keeps transcription on server.
+- [x] In-app self-serve guide added to GpuSettingsModal: "How do I get my Colab URL?" with steps for NGROK_AUTHTOKEN (required, own free ngrok acct) + NGROK_DOMAIN (recommended free static domain so URL never changes) + own Google account for Colab + "Download Colab notebook" button (served at /voxidub_gpu.ipynb).
+- [x] SECURITY: sanitized the PUBLIC downloadable notebook (/app/frontend/public/voxidub_gpu.ipynb) — replaced owner's real NGROK_AUTHTOKEN/NGROK_DOMAIN/COLAB_GPU_SECRET with placeholders (verified no leak). Private original in /app/colab/ left untouched.
 
 ### Session 2026-06-25 (User: "why can't preview long??" — long-video upload):
 - [x] Raised upload duration cap 10min -> 60min (MAX_DURATION_SECONDS 600 -> 3600) in POST /api/projects/{id}/upload + 400 msg "Max 60 minutes"; frontend hint "Max 60 minutes, 500MB" (Editor.jsx).

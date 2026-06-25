@@ -131,12 +131,14 @@ const GpuSettingsModal = ({ open, onClose }) => {
               {showHelp && (
                 <div className={`px-3 pb-3 pt-1 text-xs space-y-1.5 ${label}`} data-testid="gpu-help-steps">
                   <ol className="list-decimal ml-4 space-y-1">
-                    <li>Make a free <a href="https://dashboard.ngrok.com/signup" target="_blank" rel="noreferrer" className="text-sky-500 underline">ngrok account</a> and copy your auth token.</li>
+                    <li>Make a free <a href="https://dashboard.ngrok.com/signup" target="_blank" rel="noreferrer" className="text-sky-500 underline">ngrok account</a>, then copy your own <b>auth token</b> (Dashboard → Your Authtoken). <span className="text-amber-500">Required.</span></li>
+                    <li><b>Recommended:</b> claim your <a href="https://dashboard.ngrok.com/domains" target="_blank" rel="noreferrer" className="text-sky-500 underline">free static domain</a> (1 free per account) so your URL <b>never changes</b> — set it here once and you are done.</li>
                     <li>Download the notebook below, then open it at <a href="https://colab.research.google.com" target="_blank" rel="noreferrer" className="text-sky-500 underline">colab.research.google.com</a> (File → Upload notebook).</li>
                     <li>In Colab: <b>Runtime → Change runtime type → GPU (T4)</b>.</li>
-                    <li>Paste your ngrok token in the first cell, set your own secret, then <b>Runtime → Run all</b> (~90s).</li>
-                    <li>Copy the printed <b>URL</b> and paste it above (use the same secret you set).</li>
+                    <li>In the first cell, paste your <b>NGROK_AUTHTOKEN</b>, your <b>NGROK_DOMAIN</b> (your free static domain, or leave blank for a random URL), and set your own secret. Then <b>Runtime → Run all</b> (~90s).</li>
+                    <li>Copy the printed <b>URL</b> and paste it above (use the same secret you set), then Test &amp; Save.</li>
                   </ol>
+                  <p className="text-[10px]">Everything is on <b>your own</b> free Google + ngrok accounts — nothing shared.</p>
                   <a
                     href="/voxidub_gpu.ipynb" download
                     data-testid="gpu-notebook-download"
@@ -144,7 +146,7 @@ const GpuSettingsModal = ({ open, onClose }) => {
                   >
                     <DownloadSimple className="w-4 h-4" /> Download Colab notebook
                   </a>
-                  <p className="text-[10px] pt-1">Note: free Colab gives a new URL each time it restarts — just paste the new one and Test again.</p>
+                  <p className="text-[10px] pt-1">No static domain? Free ngrok gives a new URL each restart — just paste the new one and Test again.</p>
                 </div>
               )}
             </div>
