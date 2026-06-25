@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 # Base URL from frontend/.env
-BASE_URL = "https://check-it-30.preview.emergentagent.com/api"
+BASE_URL = "https://check-my-project-2.preview.emergentagent.com/api"
 
 # Test tokens from seed_gpu_gate_test.py
 TOKENS = {
