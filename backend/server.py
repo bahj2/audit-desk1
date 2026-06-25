@@ -122,6 +122,38 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
         f.write(data)
     return {"path": path, "size": len(data)}
 
+async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_size: int = 1024 * 1024) -> dict:
+    """Stream an UploadFile to disk in chunks so a single request never holds the
+    whole file (up to 500MB) in RAM — this is what lets many people upload at the
+    same time without OOM-crashing the server. Enforces max_bytes while writing and
+    removes the partial file if exceeded. Returns {"path", "size"}."""
+    file_path = LOCAL_STORAGE_DIR / path
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    total = 0
+    try:
+        with open(file_path, "wb") as f:
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if max_bytes and total > max_bytes:
+                    raise HTTPException(status_code=400, detail="File too large. Max 500MB")
+                f.write(chunk)
+    except HTTPException:
+        try:
+            file_path.unlink()
+        except Exception:
+            pass
+        raise
+    except Exception:
+        try:
+            file_path.unlink()
+        except Exception:
+            pass
+        raise
+    return {"path": path, "size": total}
+
 def get_object(path: str) -> tuple:
     file_path = LOCAL_STORAGE_DIR / path
     if not file_path.exists():
@@ -2730,13 +2762,11 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
     file_type = get_file_type(file.filename)
     if file_type == 'unknown':
         raise HTTPException(status_code=400, detail="Unsupported file type")
-    data = await file.read()
-    # Check file size limit (500MB)
-    if len(data) > 500 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large. Max 500MB")
     ext = file.filename.split(".")[-1] if "." in file.filename else "bin"
     path = f"{APP_NAME}/uploads/{user.user_id}/{project_id}/{uuid.uuid4().hex}.{ext}"
-    result = put_object(path, data, file.content_type or "application/octet-stream")
+    # Stream to disk in 1MB chunks (bounded memory) so many simultaneous large
+    # uploads can't OOM-crash the server. Size limit is enforced while writing.
+    result = await stream_upload_to_object(file, path, max_bytes=500 * 1024 * 1024)
     # Ensure video has faststart for browser streaming (moov atom at beginning).
     # This is a fast stream-copy remux (no re-encode), but on large/long clips it
     # can take a while; a too-short timeout would leave the moov atom at the END of
