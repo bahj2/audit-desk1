@@ -2638,19 +2638,31 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
     ext = file.filename.split(".")[-1] if "." in file.filename else "bin"
     path = f"{APP_NAME}/uploads/{user.user_id}/{project_id}/{uuid.uuid4().hex}.{ext}"
     result = put_object(path, data, file.content_type or "application/octet-stream")
-    # Ensure video has faststart for browser streaming (moov atom at beginning)
+    # Ensure video has faststart for browser streaming (moov atom at beginning).
+    # This is a fast stream-copy remux (no re-encode), but on large/long clips it
+    # can take a while; a too-short timeout would leave the moov atom at the END of
+    # the file, which breaks progressive playback/seeking in the browser preview.
     if file_type == "video":
+        local_file = os.path.join(str(LOCAL_STORAGE_DIR), result["path"])
+        tmp_out = local_file + ".faststart.mp4"
         try:
-            local_file = os.path.join(str(LOCAL_STORAGE_DIR), result["path"])
-            tmp_out = local_file + ".faststart.mp4"
             r = subprocess.run(["ffmpeg", "-y", "-i", local_file, "-c", "copy", "-movflags", "+faststart", tmp_out],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=300)
             if r.returncode == 0 and os.path.exists(tmp_out):
                 os.replace(tmp_out, local_file)
                 logger.info("Applied faststart to uploaded video")
             elif os.path.exists(tmp_out):
                 os.unlink(tmp_out)
+        except subprocess.TimeoutExpired:
+            # Remove the partial remux so it doesn't waste disk; keep the original upload.
+            if os.path.exists(tmp_out):
+                try: os.unlink(tmp_out)
+                except Exception: pass
+            logger.warning("faststart timed out (>300s) — long preview seeking may be slower for this clip")
         except Exception as e:
+            if os.path.exists(tmp_out):
+                try: os.unlink(tmp_out)
+                except Exception: pass
             logger.warning(f"faststart failed (non-critical): {e}")
     # Check video/audio duration limit (60 minutes)
     MAX_DURATION_SECONDS = 3600  # 60 minutes
