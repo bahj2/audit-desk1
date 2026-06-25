@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 # Configuration
-BASE_URL = "https://project-review-138.preview.emergentagent.com/api"
+BASE_URL = "https://check-it-30.preview.emergentagent.com/api"
 AUTH_TOKEN = "test_session_longvideo_001"
 PROJECT_ID = "proj-longvideo-001"
 HEADERS = {"Authorization": f"Bearer {AUTH_TOKEN}"}

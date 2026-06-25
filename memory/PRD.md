@@ -20,7 +20,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 
 ### Session 2026-06-13 (Restore after fresh-container reset + Remove Wav2Lip):
 - [x] **Recreated missing `backend/.env`** with user-provided keys (EMERGENT_LLM_KEY, ELEVENLABS, GOOGLE_CLOUD_API_KEY, CAMB, GOOGLE_TTS, GOOGLE_CLOUD_TTS, GEMINI_TTS, TELEGRAM_BOT_TOKEN, HF_TOKEN, COLAB_GPU_URL, GPU_HELPER_URL, COLAB_GPU_SECRET, USE_LOCAL_WHISPER/TRANSLATE, WHISPER_MODEL_SIZE=large-v3-turbo).
-- [x] **Recreated `frontend/.env`** with new preview URL `https://project-review-138.preview.emergentagent.com`.
+- [x] **Recreated `frontend/.env`** with new preview URL `https://check-it-30.preview.emergentagent.com`.
 - [x] **Services back up** — `GET /api/` → `{"message":"VoxiDub API"}`; frontend landing page renders.
 - [x] **HF token verified loaded**; SpeechBrain ECAPA loaded successfully.
 - [x] **Removed Wav2Lip / Lip-Sync feature end-to-end** — final output is now "Combine Clone Voice + Background Music + Video" only.
@@ -32,7 +32,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 ### Session 2026-06-21 (Restore after fresh-container reset — "check this project"):
 - [x] Diagnosed: backend STOPPED + frontend FATAL caused by MISSING `.env` files (lost on container reset; both gitignored). Stale frontend log showed an `onAfterSetupMiddleware` webpack error but that was from a previous state — installed webpack-dev-server is 4.15.2 (compatible).
 - [x] Recreated `backend/.env` with MONGO_URL=mongodb://localhost:27017, DB_NAME=test_database, EMERGENT_LLM_KEY (fetched via Emergent universal key → translation pipeline works).
-- [x] Recreated `frontend/.env` with REACT_APP_BACKEND_URL=https://project-review-138.preview.emergentagent.com.
+- [x] Recreated `frontend/.env` with REACT_APP_BACKEND_URL=https://check-it-30.preview.emergentagent.com.
 - [x] Services back up — `GET /api/` → {"message":"VoxiDub API"}; SpeechBrain ECAPA loaded; frontend compiles + landing page renders (HTTP 200).
 - [ ] AWAITING USER: secret keys lost on reset and NOT restored yet — GEMINI_TTS_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, HF_TOKEN, VOXCPM_SERVER_URL, COLAB_GPU_URL/COLAB_GPU_SECRET. Auth (email/pwd + Emergent Google OAuth) works without keys.
 
@@ -76,10 +76,18 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 
 ### Session 2026-06-25 (Restore after fresh-container reset — "check my project"):
 - [x] Diagnosed: backend STOPPED (KeyError on os.environ['MONGO_URL']) + frontend STOPPED — caused by MISSING `.env` files (lost on container reset; both gitignored).
-- [x] Recreated `backend/.env` (MONGO_URL=mongodb://localhost:27017, DB_NAME=test_database, EMERGENT_LLM_KEY fetched via universal key) and `frontend/.env` (REACT_APP_BACKEND_URL=https://939ad6c5-e086-48b6-8e35-f80fa3b88a1d.preview.emergentagent.com — NEW preview URL this reset).
+- [x] Recreated `backend/.env` (MONGO_URL=mongodb://localhost:27017, DB_NAME=test_database, EMERGENT_LLM_KEY fetched via universal key) and `frontend/.env` (REACT_APP_BACKEND_URL=https://check-it-30.preview.emergentagent.com — NEW preview URL this reset).
 - [x] DISK-FULL root cause: `/app` and `/root` share one 9.8G ext4 mount; it was 100% full (venv 5.6G incl. 2.8G NVIDIA CUDA libs + 3.2G pip cache). A prior `pip install` had run out of space mid-uninstall, leaving torch/faster-whisper/demucs/pyannote/speechbrain/scipy/edge_tts/pydub BROKEN.
 - [x] Fix: `pip cache purge` (freed 3.3G) → `pip install -r requirements.txt --no-cache-dir` completed clean. All ML deps restored. Disk now 78% (2.2G free).
 - [x] Services back up — `GET /api/` → {"message":"VoxiDub API"}; SpeechBrain ECAPA loaded; landing page renders (HTTP 200, screenshot verified). MongoDB restarted (had gone FATAL during the disk-full event).
 - [x] USER RESTORED ALL KEYS — full backend/.env re-provided & written: EMERGENT_LLM_KEY, ELEVENLABS_API_KEY, GOOGLE_CLOUD_API_KEY, GOOGLE_TTS_KEY, GOOGLE_CLOUD_TTS_API_KEY, GEMINI_TTS_API_KEY, TELEGRAM_BOT_TOKEN, HF_TOKEN(+HUGGINGFACE/HUGGING_FACE variants), COLAB_GPU_URL=denial-freckled-punk.ngrok-free.dev, GPU_HELPER_URL, COLAB_GPU_SECRET, PUBLIC_URL=my-project-check-2.preview.emergentagent.com, USE_LOCAL_WHISPER/TRANSLATE=true, WHISPER_MODEL_SIZE=large-v3-turbo, VOXCPM_SERVER_URL=(blank). Backend restarted: "HuggingFace token loaded (***WxSBmL)" confirmed.
 - [x] GPU OFFLOAD RESTORED & VERIFIED — user re-launched Colab notebook; helper live at https://denial-freckled-punk.ngrok-free.dev on Tesla T4 (device:cuda). /health auth (X-Voxidub-Secret=voxidub-change-me-random-secret) returns {ok:true}. Backend keep-alive flipped DOWN(404) -> WARM. Demucs vocal-removal + pyannote diarize now run on GPU.
 - [ ] DISK is TIGHT — shared /app+/root mount at 78% (2.2G free). Whisper large-v3-turbo (~1.5G) will download to HF cache on first local transcription, leaving ~0.7G. Watch for disk-full if multiple large models (MMS, VoxCPM, demucs) cache locally; consider GPU offload to avoid local model downloads.
+
+### Session 2026-06-25b (Restore after fresh-container reset — "check my project"):
+- [x] Diagnosed: backend+frontend STOPPED, both `.env` MISSING (gitignored, lost on reset). Heavy ML pip deps (torch/faster-whisper/demucs/pyannote) NOT installed; only base-image deps present. node_modules restored fast from offline mirror.
+- [x] Recreated `frontend/.env` (REACT_APP_BACKEND_URL=https://bc6ea3b9-4386-4cdf-a524-1ecf6ac93607.preview.emergentagent.com — NEW preview URL this reset; +WDS_SOCKET_PORT=443).
+- [x] Recreated `backend/.env` (MONGO_URL=mongodb://localhost:27017, DB_NAME=test_database, EMERGENT_LLM_KEY fetched via universal key, USE_LOCAL_WHISPER/TRANSLATE=true, WHISPER_MODEL_SIZE=large-v3-turbo).
+- [x] `pip install -r requirements.txt --no-cache-dir` completed clean (torch 2.11, faster-whisper, demucs, pyannote.audio 4.0.4, speechbrain all restored). Disk healthy (12% used, 8.6G free fresh container).
+- [x] Services back up — backend `GET /api/` → {"message":"VoxiDub API"}; "SpeechBrain ECAPA-TDNN speaker model loaded"; frontend HTTP 200, landing page renders (screenshot verified).
+- [ ] AWAITING USER (optional secret keys lost on reset, NOT restored): HF_TOKEN (pyannote gated diarization + faster HF dl; SpeechBrain fallback works without), GEMINI_TTS_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, COLAB_GPU_URL/COLAB_GPU_SECRET (GPU offload; CPU fallback works), VOXCPM_SERVER_URL. Core app (auth, upload, local Whisper transcribe, Gemini translate via EMERGENT_LLM_KEY, free Edge TTS) works without them.
