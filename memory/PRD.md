@@ -57,6 +57,13 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [ ] Auto-speed segment detection based on text length and duration (P1)
 - [ ] Hybrid Vision + Voice Pipeline (Gemini Vision) (P2)
 
+### Session 2026-06-25 (Phase 1: "Bring Your Own GPU" — per-user Colab):
+- [x] Goal: let each user run heavy GPU work (Demucs vocal-removal + pyannote diarization) on THEIR OWN Colab, so owner pays $0 for GPU and it scales to many users. Owner still pays API (translation/TTS).
+- [x] Backend: per-user colab_gpu_url/colab_gpu_secret stored on user doc. New endpoints GET/POST /api/user/colab-settings + POST /api/user/colab-settings/test (pings /health). Deep GPU helpers now use _resolve_colab() (reads a per-request contextvar set in get_current_user; falls back to server-default COLAB_GPU_URL). GPU run_in_executor calls wrapped with _ctx_run() to carry contextvar across thread hop. Secret never returned in GET (only has_secret). Empty secret on save keeps prior secret.
+- [x] Frontend: GpuSettingsModal.jsx + "My GPU" button in Dashboard header. URL + secret inputs, "Test connection" (green=connected, shows GPU), Save. Compiles clean.
+- [x] Backend tested 8/8 PASS (incl. live Tesla T4 connect + secret-not-exposed security check). Frontend NOT yet UI-tested (awaiting user).
+- [ ] Phase 2 (future): add /transcribe to the user's Colab notebook so transcription also offloads off the owner's server CPU. Phase 1 keeps transcription on server.
+
 ### Session 2026-06-25 (User: "why can't preview long??" — long-video upload):
 - [x] Raised upload duration cap 10min -> 60min (MAX_DURATION_SECONDS 600 -> 3600) in POST /api/projects/{id}/upload + 400 msg "Max 60 minutes"; frontend hint "Max 60 minutes, 500MB" (Editor.jsx).
 - [x] LATENT BUG found+fixed by testing agent: duration check ran ffprobe on the RELATIVE key (result["path"]) from CWD /app/backend -> file-not-found -> get_media_duration returned 0.0 -> the duration limit was NEVER enforced (any length slipped through). Fixed: local_path = str(LOCAL_STORAGE_DIR / result["path"]). Verified rejection-branch delete_object still resolves correct abs path (pathlib absolute-wins). Backend tested 4/4 (401 no-auth; 30s ok; 15min ok [was the point]; 65min -> 400 "Max 60 minutes").
