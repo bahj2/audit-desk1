@@ -20,7 +20,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 
 ### Session 2026-06-13 (Restore after fresh-container reset + Remove Wav2Lip):
 - [x] **Recreated missing `backend/.env`** with user-provided keys (EMERGENT_LLM_KEY, ELEVENLABS, GOOGLE_CLOUD_API_KEY, CAMB, GOOGLE_TTS, GOOGLE_CLOUD_TTS, GEMINI_TTS, TELEGRAM_BOT_TOKEN, HF_TOKEN, COLAB_GPU_URL, GPU_HELPER_URL, COLAB_GPU_SECRET, USE_LOCAL_WHISPER/TRANSLATE, WHISPER_MODEL_SIZE=large-v3-turbo).
-- [x] **Recreated `frontend/.env`** with new preview URL `https://check-this-25.preview.emergentagent.com`.
+- [x] **Recreated `frontend/.env`** with new preview URL `https://project-review-138.preview.emergentagent.com`.
 - [x] **Services back up** — `GET /api/` → `{"message":"VoxiDub API"}`; frontend landing page renders.
 - [x] **HF token verified loaded**; SpeechBrain ECAPA loaded successfully.
 - [x] **Removed Wav2Lip / Lip-Sync feature end-to-end** — final output is now "Combine Clone Voice + Background Music + Video" only.
@@ -32,7 +32,7 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 ### Session 2026-06-21 (Restore after fresh-container reset — "check this project"):
 - [x] Diagnosed: backend STOPPED + frontend FATAL caused by MISSING `.env` files (lost on container reset; both gitignored). Stale frontend log showed an `onAfterSetupMiddleware` webpack error but that was from a previous state — installed webpack-dev-server is 4.15.2 (compatible).
 - [x] Recreated `backend/.env` with MONGO_URL=mongodb://localhost:27017, DB_NAME=test_database, EMERGENT_LLM_KEY (fetched via Emergent universal key → translation pipeline works).
-- [x] Recreated `frontend/.env` with REACT_APP_BACKEND_URL=https://check-this-25.preview.emergentagent.com.
+- [x] Recreated `frontend/.env` with REACT_APP_BACKEND_URL=https://project-review-138.preview.emergentagent.com.
 - [x] Services back up — `GET /api/` → {"message":"VoxiDub API"}; SpeechBrain ECAPA loaded; frontend compiles + landing page renders (HTTP 200).
 - [ ] AWAITING USER: secret keys lost on reset and NOT restored yet — GEMINI_TTS_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, HF_TOKEN, VOXCPM_SERVER_URL, COLAB_GPU_URL/COLAB_GPU_SECRET. Auth (email/pwd + Emergent Google OAuth) works without keys.
 
@@ -56,3 +56,12 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Auto-Sync Timing ("fit dub to original") DONE — opt-in. Backend POST /api/projects/{id}/auto-sync-timing measures each translated line's natural length via free Edge TTS, computes per-segment speed to fit its slot (gap to next line), snaps to 0.1 steps, clamps [min..max] (1.0..1.8 default), writes seg["speed"], sets audio_mix_dirty. Non-destructive (fills the existing editable speed dropdown). Frontend: sky-blue button above Generate Audio + fixed speed-dropdown display bug (fmtSpeed + 0.1-step options). Backend tested 6/6 by testing agent; frontend self-verified via screenshot (long Khmer line -> 1.8x). Test fixtures: scripts/seed_autosync_test.py (session test_session_autosync_001, project proj-autosync-001).
 - [ ] Auto-speed segment detection based on text length and duration (P1)
 - [ ] Hybrid Vision + Voice Pipeline (Gemini Vision) (P2)
+
+
+### Session 2026-06-25 (Restore after fresh-container reset — "check my project"):
+- [x] Diagnosed: backend STOPPED (KeyError on os.environ['MONGO_URL']) + frontend STOPPED — caused by MISSING `.env` files (lost on container reset; both gitignored).
+- [x] Recreated `backend/.env` (MONGO_URL=mongodb://localhost:27017, DB_NAME=test_database, EMERGENT_LLM_KEY fetched via universal key) and `frontend/.env` (REACT_APP_BACKEND_URL=https://939ad6c5-e086-48b6-8e35-f80fa3b88a1d.preview.emergentagent.com — NEW preview URL this reset).
+- [x] DISK-FULL root cause: `/app` and `/root` share one 9.8G ext4 mount; it was 100% full (venv 5.6G incl. 2.8G NVIDIA CUDA libs + 3.2G pip cache). A prior `pip install` had run out of space mid-uninstall, leaving torch/faster-whisper/demucs/pyannote/speechbrain/scipy/edge_tts/pydub BROKEN.
+- [x] Fix: `pip cache purge` (freed 3.3G) → `pip install -r requirements.txt --no-cache-dir` completed clean. All ML deps restored. Disk now 78% (2.2G free).
+- [x] Services back up — `GET /api/` → {"message":"VoxiDub API"}; SpeechBrain ECAPA loaded; landing page renders (HTTP 200, screenshot verified). MongoDB restarted (had gone FATAL during the disk-full event).
+- [ ] AWAITING USER: optional secret keys lost on reset, left empty in backend/.env — GOOGLE_CLOUD_TTS_API_KEY, GEMINI_TTS_API_KEY, HF_TOKEN, VOXCPM_SERVER_URL, COLAB_GPU_URL/COLAB_GPU_SECRET. Core flow works without them (auth, upload, Whisper, Gemini translate via EMERGENT_LLM_KEY, Edge TTS). Missing keys disable: Google/Gemini premium TTS, HF-gated models (MMS Khmer TTS, VoxCPM clone, gated pyannote), and GPU offload (Demucs/diarize fall back to CPU).

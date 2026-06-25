@@ -15,7 +15,7 @@ load_dotenv(Path('/app/backend/.env'))
 load_dotenv(Path('/app/frontend/.env'))
 
 # Configuration
-BACKEND_URL = os.getenv('REACT_APP_BACKEND_URL', 'https://check-this-25.preview.emergentagent.com')
+BACKEND_URL = os.getenv('REACT_APP_BACKEND_URL', 'https://project-review-138.preview.emergentagent.com')
 API_BASE = f"{BACKEND_URL}/api"
 AUTH_TOKEN = "test_session_autosync_001"
 TEST_PROJECT_ID = "proj-autosync-001"
