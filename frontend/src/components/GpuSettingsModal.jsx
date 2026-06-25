@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, GraphicsCard, CheckCircle, XCircle, Spinner, Plugs } from "@phosphor-icons/react";
+import { X, GraphicsCard, CheckCircle, XCircle, Spinner, Plugs, Question, DownloadSimple } from "@phosphor-icons/react";
 import { useAuth } from "./AuthContext";
 import { API } from "./constants";
 
@@ -23,6 +23,7 @@ const GpuSettingsModal = ({ open, onClose }) => {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null); // {connected, device, gpu, error}
+  const [showHelp, setShowHelp] = useState(false);
 
   const authHeader = { headers: { Authorization: `Bearer ${token}` } };
 
@@ -117,6 +118,36 @@ const GpuSettingsModal = ({ open, onClose }) => {
               and speaker detection. The link changes each time you restart Colab — just paste the new one
               and test it again.
             </p>
+
+            <div className={`rounded-md border ${d ? "border-zinc-800" : "border-black/10"}`}>
+              <button
+                onClick={() => setShowHelp((v) => !v)}
+                data-testid="gpu-help-toggle"
+                className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium ${d ? "text-sky-300 hover:bg-zinc-800/50" : "text-sky-700 hover:bg-sky-50"}`}
+              >
+                <span className="flex items-center gap-1.5"><Question className="w-4 h-4" /> How do I get my Colab URL? (free)</span>
+                <span>{showHelp ? "−" : "+"}</span>
+              </button>
+              {showHelp && (
+                <div className={`px-3 pb-3 pt-1 text-xs space-y-1.5 ${label}`} data-testid="gpu-help-steps">
+                  <ol className="list-decimal ml-4 space-y-1">
+                    <li>Make a free <a href="https://dashboard.ngrok.com/signup" target="_blank" rel="noreferrer" className="text-sky-500 underline">ngrok account</a> and copy your auth token.</li>
+                    <li>Download the notebook below, then open it at <a href="https://colab.research.google.com" target="_blank" rel="noreferrer" className="text-sky-500 underline">colab.research.google.com</a> (File → Upload notebook).</li>
+                    <li>In Colab: <b>Runtime → Change runtime type → GPU (T4)</b>.</li>
+                    <li>Paste your ngrok token in the first cell, set your own secret, then <b>Runtime → Run all</b> (~90s).</li>
+                    <li>Copy the printed <b>URL</b> and paste it above (use the same secret you set).</li>
+                  </ol>
+                  <a
+                    href="/voxidub_gpu.ipynb" download
+                    data-testid="gpu-notebook-download"
+                    className={`inline-flex items-center gap-1.5 mt-1 px-3 py-1.5 rounded-md font-medium ${d ? "bg-zinc-800 text-zinc-100 hover:bg-zinc-700" : "bg-zinc-100 text-zinc-900 hover:bg-zinc-200"}`}
+                  >
+                    <DownloadSimple className="w-4 h-4" /> Download Colab notebook
+                  </a>
+                  <p className="text-[10px] pt-1">Note: free Colab gives a new URL each time it restarts — just paste the new one and Test again.</p>
+                </div>
+              )}
+            </div>
 
             {loading ? (
               <div className="flex justify-center py-8"><Spinner className="w-7 h-7 text-zinc-400 animate-spin" /></div>
