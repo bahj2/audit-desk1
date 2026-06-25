@@ -5,10 +5,11 @@ import { toast } from "sonner";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Plus, Spinner, VideoCamera, FilmStrip, Trash,
-  CopySimple, PencilSimple, SignOut, MicrophoneStage, Calendar, Clock, Wrench
+  CopySimple, PencilSimple, SignOut, MicrophoneStage, Calendar, Clock, Wrench, GraphicsCard
 } from "@phosphor-icons/react";
 import { useAuth, ThemeToggle } from "./AuthContext";
 import { API } from "./constants";
+import GpuSettingsModal from "./GpuSettingsModal";
 
 // Step progress dots
 const StepDots = ({ status, isDark }) => {
@@ -30,6 +31,7 @@ const Dashboard = () => {
   const navigate = useNavigate();
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [gpuOpen, setGpuOpen] = useState(false);
 
   const fetchProjects = useCallback(async () => {
     try { const r = await axios.get(`${API}/projects`, { headers: { Authorization: `Bearer ${token}` } }); setProjects(r.data); }
@@ -108,6 +110,10 @@ const Dashboard = () => {
           </div>
           <div className="flex items-center gap-3">
             <ThemeToggle />
+            <button onClick={() => setGpuOpen(true)} data-testid="gpu-settings-btn"
+              className={`px-3 py-1.5 text-xs font-medium rounded-sm transition-colors flex items-center gap-1.5 ${d?'text-sky-400 hover:text-sky-300':'text-sky-600 hover:text-sky-700'}`}>
+              <GraphicsCard className="w-3.5 h-3.5" weight="duotone" /> My GPU
+            </button>
             <span className={`text-xs ${d?'text-zinc-500':'text-zinc-400'}`}>{user?.email}</span>
             <button onClick={logout} data-testid="logout-btn"
               className={`px-3 py-1.5 text-xs font-medium rounded-sm transition-colors flex items-center gap-1.5 ${d?'text-zinc-400 hover:text-white':'text-zinc-500 hover:text-zinc-950'}`}>
@@ -194,6 +200,7 @@ const Dashboard = () => {
           </div>
         )}
       </main>
+      <GpuSettingsModal open={gpuOpen} onClose={() => setGpuOpen(false)} />
     </motion.div>
   </AnimatePresence>
   );

@@ -57,6 +57,34 @@ LOCAL_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 COLAB_GPU_URL = os.environ.get("COLAB_GPU_URL", "").rstrip("/") or None
 COLAB_GPU_SECRET = os.environ.get("COLAB_GPU_SECRET", "") or None
 
+# Per-user "Bring Your Own GPU": each logged-in user can save their OWN Colab GPU
+# URL + secret. We stash the active request's user config in a contextvar (set in
+# get_current_user) so the deep GPU helpers (Demucs/diarize) transparently use the
+# requesting user's Colab, falling back to the server-default COLAB_GPU_URL above
+# when the user hasn't configured one. NOTE: run_in_executor does NOT copy the
+# context to worker threads, so GPU-bound executor calls capture & .run() a copied
+# context (see _ctx_run helper) to carry this value across the thread boundary.
+import contextvars as _ctxvars
+_user_colab_ctx = _ctxvars.ContextVar("user_colab", default=None)
+
+def _set_user_colab(url: str, secret: str):
+    """Store the requesting user's Colab config for the current async context."""
+    _user_colab_ctx.set({"url": (url or "").rstrip("/") or None, "secret": (secret or None)})
+
+def _resolve_colab():
+    """Return (url, secret) for the active user's Colab, else the server default."""
+    cfg = _user_colab_ctx.get()
+    if cfg and cfg.get("url"):
+        return cfg["url"], cfg.get("secret")
+    return COLAB_GPU_URL, COLAB_GPU_SECRET
+
+def _ctx_run(fn):
+    """Wrap a 0-arg callable so it runs inside a COPY of the current context.
+    Use as: loop.run_in_executor(None, _ctx_run(lambda: heavy(...)))  — this lets
+    the per-user Colab contextvar survive the executor's thread hop."""
+    ctx = _ctxvars.copy_context()
+    return lambda: ctx.run(fn)
+
 # Colab Free parks idle kernels, so the FIRST GPU request after a few idle
 # minutes pays a ~100s cold-start (verified: cold=104s vs warm=3s, GPU itself
 # is only ~0.8s). A lightweight /health ping every 60s keeps the Colab kernel
@@ -824,7 +852,8 @@ def _diarize_turns_colab(audio_path: str):
     """Run pyannote diarization on the Colab GPU helper (/diarize endpoint).
     Returns list of (start, end, raw_speaker_label), or None if unavailable so
     the caller falls back to local CPU pyannote."""
-    if not COLAB_GPU_URL:
+    _gpu_url, _gpu_secret = _resolve_colab()
+    if not _gpu_url:
         return None
     try:
         import requests, time as _t, concurrent.futures
@@ -833,10 +862,10 @@ def _diarize_turns_colab(audio_path: str):
         def _call():
             with open(audio_path, "rb") as fh:
                 headers = {"ngrok-skip-browser-warning": "1"}
-                if COLAB_GPU_SECRET:
-                    headers["X-Voxidub-Secret"] = COLAB_GPU_SECRET
+                if _gpu_secret:
+                    headers["X-Voxidub-Secret"] = _gpu_secret
                 return requests.post(
-                    f"{COLAB_GPU_URL}/diarize",
+                    f"{_gpu_url}/diarize",
                     files={"file": (os.path.basename(audio_path), fh, "application/octet-stream")},
                     headers=headers,
                     timeout=600,
@@ -1136,19 +1165,20 @@ def extract_vocals_for_transcription(audio_path: str) -> str:
     # X-Voxidub-Stem response header. If the running Colab is the OLD version it
     # won't send that header, so we ignore its (background) output and fall back
     # to local CPU — guaranteeing no transcription-quality regression.
-    if COLAB_GPU_URL:
+    _gpu_url, _gpu_secret = _resolve_colab()
+    if _gpu_url:
         try:
             import requests, time as _t, concurrent.futures
             t0 = _t.time()
-            logger.info(f"Demucs vocals: offloading to Colab GPU at {COLAB_GPU_URL[:50]}…")
+            logger.info(f"Demucs vocals: offloading to Colab GPU at {_gpu_url[:50]}…")
 
             def _call_colab_vocals():
                 with open(audio_path, "rb") as fh:
                     headers = {"ngrok-skip-browser-warning": "1"}
-                    if COLAB_GPU_SECRET:
-                        headers["X-Voxidub-Secret"] = COLAB_GPU_SECRET
+                    if _gpu_secret:
+                        headers["X-Voxidub-Secret"] = _gpu_secret
                     return requests.post(
-                        f"{COLAB_GPU_URL}/separate",
+                        f"{_gpu_url}/separate",
                         params={"stem": "vocals", "sr": "16000"},
                         files={"file": (os.path.basename(audio_path), fh, "application/octet-stream")},
                         headers=headers,
@@ -1267,19 +1297,20 @@ def extract_background_audio(video_path: str, project_id: str = None) -> bytes:
     # local CPU Demucs on any error. Runs in a thread so the sync `requests`
     # call does not block the FastAPI event loop (which would prevent /queue-
     # status polling and cause the backend to look hung).
-    if COLAB_GPU_URL:
+    _gpu_url, _gpu_secret = _resolve_colab()
+    if _gpu_url:
         try:
             import requests, time as _t, concurrent.futures
             t0 = _t.time()
-            logger.info(f"Demucs: offloading to Colab GPU at {COLAB_GPU_URL[:50]}…")
+            logger.info(f"Demucs: offloading to Colab GPU at {_gpu_url[:50]}…")
             if project_id and project_id in queue_status:
                 queue_status[project_id].update({"step": "removing_vocals", "progress": 0, "total": 1, "demucs_device": "colab_gpu"})
 
             def _call_colab():
                 with open(video_path, "rb") as fh:
-                    headers = {"X-Voxidub-Secret": COLAB_GPU_SECRET, "ngrok-skip-browser-warning": "1"} if COLAB_GPU_SECRET else {"ngrok-skip-browser-warning": "1"}
+                    headers = {"X-Voxidub-Secret": _gpu_secret, "ngrok-skip-browser-warning": "1"} if _gpu_secret else {"ngrok-skip-browser-warning": "1"}
                     return requests.post(
-                        f"{COLAB_GPU_URL}/separate",
+                        f"{_gpu_url}/separate",
                         files={"file": (os.path.basename(video_path), fh, "application/octet-stream")},
                         headers=headers,
                         timeout=600,
@@ -1944,6 +1975,9 @@ async def get_current_user(authorization: str = Header(None)) -> User:
     user = await db.users.find_one({"user_id": session["user_id"]}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    # Make this user's saved Colab GPU config available to deep GPU helpers
+    # (Demucs/diarize) for the duration of this request's context.
+    _set_user_colab(user.get("colab_gpu_url"), user.get("colab_gpu_secret"))
     return User(**user)
 
 @api_router.get("/")
@@ -2051,6 +2085,71 @@ async def login_email(request: Request):
     })
     user = {k: v for k, v in user_doc.items() if k != "password_hash"}
     return {"user": user, "session_token": session_token}
+
+
+# ── Per-user "Bring Your Own GPU" (Colab) settings ──────────────────────────
+class ColabSettings(BaseModel):
+    colab_gpu_url: str = ""
+    colab_gpu_secret: str = ""
+
+def _ping_colab(url: str, secret: str):
+    """Ping a Colab GPU helper's /health. Returns a status dict (never raises)."""
+    url = (url or "").rstrip("/")
+    if not url:
+        return {"connected": False, "error": "No URL provided"}
+    try:
+        import requests
+        headers = {"ngrok-skip-browser-warning": "1"}
+        if secret:
+            headers["X-Voxidub-Secret"] = secret
+        r = requests.get(f"{url}/health", headers=headers, timeout=10)
+        if r.status_code == 200:
+            data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            return {"connected": True, "device": data.get("device"), "gpu": data.get("gpu")}
+        if r.status_code in (401, 403):
+            return {"connected": False, "error": "Wrong secret key (unauthorized)"}
+        return {"connected": False, "error": f"Helper returned HTTP {r.status_code}"}
+    except Exception as e:
+        return {"connected": False, "error": f"Could not reach URL ({type(e).__name__})"}
+
+@api_router.get("/user/colab-settings")
+async def get_colab_settings(authorization: str = Header(None)):
+    user = await get_current_user(authorization)
+    doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "colab_gpu_url": 1, "colab_gpu_secret": 1})
+    secret = (doc or {}).get("colab_gpu_secret") or ""
+    return {
+        "colab_gpu_url": (doc or {}).get("colab_gpu_url") or "",
+        "has_secret": bool(secret),
+        "server_default_configured": bool(COLAB_GPU_URL),
+    }
+
+@api_router.post("/user/colab-settings")
+async def save_colab_settings(settings: ColabSettings, authorization: str = Header(None)):
+    user = await get_current_user(authorization)
+    url = (settings.colab_gpu_url or "").strip().rstrip("/")
+    secret = (settings.colab_gpu_secret or "").strip()
+    update = {"colab_gpu_url": url, "updated_at": datetime.now(timezone.utc).isoformat()}
+    # Only overwrite the stored secret when a non-empty one is sent, so the user
+    # can re-save just the URL without re-typing the secret each time.
+    if secret:
+        update["colab_gpu_secret"] = secret
+    await db.users.update_one({"user_id": user.user_id}, {"$set": update})
+    return {"status": "ok", "colab_gpu_url": url, "has_secret": bool(secret) or bool(
+        (await db.users.find_one({"user_id": user.user_id}, {"colab_gpu_secret": 1}) or {}).get("colab_gpu_secret"))}
+
+@api_router.post("/user/colab-settings/test")
+async def test_colab_settings(settings: ColabSettings, authorization: str = Header(None)):
+    """Test a Colab connection. If url/secret are omitted, tests the saved ones."""
+    user = await get_current_user(authorization)
+    url = (settings.colab_gpu_url or "").strip()
+    secret = (settings.colab_gpu_secret or "").strip()
+    if not url:
+        doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "colab_gpu_url": 1, "colab_gpu_secret": 1}) or {}
+        url = doc.get("colab_gpu_url") or ""
+        secret = secret or doc.get("colab_gpu_secret") or ""
+    result = await asyncio.get_event_loop().run_in_executor(None, lambda: _ping_colab(url, secret))
+    return result
+
 
 # Project CRUD
 @api_router.post("/projects")
@@ -2771,7 +2870,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
                 subprocess.run(cmd_44k, capture_output=True, timeout=60)
                 if os.path.exists(demucs_input):
                     cleaned = await asyncio.get_event_loop().run_in_executor(
-                        None, lambda: extract_vocals_for_transcription(demucs_input)
+                        None, _ctx_run(lambda: extract_vocals_for_transcription(demucs_input))
                     )
                     if cleaned != demucs_input and os.path.exists(cleaned):
                         whisper_audio_path = cleaned
@@ -4563,7 +4662,7 @@ async def extract_background_endpoint(project_id: str, authorization: str = Head
             # blocking call; running it directly in the event loop would freeze
             # all other requests including the frontend's /queue-status poll.
             bg_bytes = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: extract_background_audio(tmp_video, project_id=project_id)
+                None, _ctx_run(lambda: extract_background_audio(tmp_video, project_id=project_id))
             )
             try: os.unlink(tmp_video)
             except: pass
@@ -5164,7 +5263,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                 # running it on the event loop would freeze the entire backend
                 # for the duration of the request (frozen polling, 502s, etc.).
                 bg_bytes = await asyncio.get_event_loop().run_in_executor(
-                    None, lambda: extract_background_audio(tmp_video, project_id=project_id)
+                    None, _ctx_run(lambda: extract_background_audio(tmp_video, project_id=project_id))
                 )
                 os.unlink(tmp_video)
                 if bg_bytes:
@@ -6849,7 +6948,7 @@ async def tool_voice_replace(video: UploadFile = File(...), extra_text: str = Fo
         logger.info("Voice Replace: Running Demucs...")
         import shutil as sh
         try:
-            bg_bytes = await asyncio.get_event_loop().run_in_executor(None, lambda: extract_background_audio(vid_path))
+            bg_bytes = await asyncio.get_event_loop().run_in_executor(None, _ctx_run(lambda: extract_background_audio(vid_path)))
             if bg_bytes:
                 with open(bg_path, "wb") as bgf:
                     bgf.write(bg_bytes)
@@ -6981,7 +7080,7 @@ async def tool_extract_voice(file: UploadFile = File(...), authorization: str = 
 
         # Use Demucs to extract vocals
         vocals_path = await asyncio.get_event_loop().run_in_executor(
-            None, lambda: extract_vocals_for_transcription(audio_44k)
+            None, _ctx_run(lambda: extract_vocals_for_transcription(audio_44k))
         )
 
         if not os.path.exists(vocals_path):

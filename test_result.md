@@ -20,6 +20,87 @@ user_problem_statement: |
   (/api/files/{path}) already supports HTTP Range/seek, so long-file preview playback works.
 
 backend:
+  - task: "Per-user Colab GPU settings (Bring Your Own GPU): GET/POST /api/user/colab-settings + POST /api/user/colab-settings/test"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          New "Bring Your Own GPU" feature. Each user stores their OWN Colab GPU url+secret on their user
+          doc. New endpoints (all require Bearer auth):
+            - GET  /api/user/colab-settings -> {colab_gpu_url, has_secret, server_default_configured}
+            - POST /api/user/colab-settings  body {colab_gpu_url, colab_gpu_secret} -> saves; empty secret
+              keeps the previously-saved secret; returns {status:ok, colab_gpu_url, has_secret}
+            - POST /api/user/colab-settings/test body {colab_gpu_url, colab_gpu_secret} (optional; falls
+              back to saved) -> pings the helper's /health -> {connected, device, gpu} or {connected:false,error}
+          The deep GPU helpers (_diarize_turns_colab, extract_vocals_for_transcription, extract_background_audio)
+          now resolve the URL via _resolve_colab() which reads a per-request contextvar set in
+          get_current_user from the user's saved config, falling back to the server-default COLAB_GPU_URL.
+          GPU-bound run_in_executor calls were wrapped with _ctx_run() to carry the contextvar across the
+          thread boundary. Test with seeded user. Known-good Colab for the test: url
+          https://denial-freckled-punk.ngrok-free.dev secret voxidub-change-me-random-secret (currently
+          live Tesla T4) -> /test should return connected:true, device:"cuda".
+      - working: true
+        agent: "testing"
+        comment: |
+          ✅ COMPREHENSIVE TESTING COMPLETE - All 8 test cases PASSED (8/8)
+          
+          Test Case 1: GET /api/user/colab-settings WITHOUT auth -> HTTP 401 ✅
+          - Response: {"detail":"Not authenticated"}
+          - Auth validation working correctly
+          
+          Test Case 2: GET /api/user/colab-settings WITH auth (initial state) -> HTTP 200 ✅
+          - Response: {"colab_gpu_url":"", "has_secret":false, "server_default_configured":true}
+          - Fresh seeded user has empty settings as expected
+          
+          Test Case 3: POST /api/user/colab-settings WITH auth (save settings) -> HTTP 200 ✅
+          - Payload: {"colab_gpu_url":"https://denial-freckled-punk.ngrok-free.dev", "colab_gpu_secret":"voxidub-change-me-random-secret"}
+          - Response: {"status":"ok", "colab_gpu_url":"https://denial-freckled-punk.ngrok-free.dev", "has_secret":true}
+          - Settings saved correctly
+          
+          Test Case 4: GET /api/user/colab-settings WITH auth (verify saved) -> HTTP 200 ✅
+          - Response: {"colab_gpu_url":"https://denial-freckled-punk.ngrok-free.dev", "has_secret":true, "server_default_configured":true}
+          - Saved URL retrieved correctly
+          - CRITICAL SECURITY CHECK PASSED: Raw secret value NOT exposed in response (only has_secret flag)
+          
+          Test Case 5: POST /api/user/colab-settings/test WITH auth (empty body, use saved) -> HTTP 200 ✅
+          - Response: {"connected":true, "device":"cuda", "gpu":"Tesla T4"}
+          - Successfully connected to live Colab GPU helper
+          - Tesla T4 GPU detected and responding
+          
+          Test Case 6: POST /api/user/colab-settings/test WITH auth (invalid URL) -> HTTP 200 ✅
+          - Payload: {"colab_gpu_url":"https://invalid.example.com", "colab_gpu_secret":"x"}
+          - Response: {"connected":false, "error":"Could not reach URL (ConnectionError)"}
+          - Invalid URL handled gracefully (no HTTP 500)
+          - Error message provided as expected
+          
+          Test Case 7: POST /api/user/colab-settings WITH auth (empty url+secret) -> HTTP 200 ✅
+          - Payload: {"colab_gpu_url":"", "colab_gpu_secret":""}
+          - Response after POST: {"status":"ok", "colab_gpu_url":"", "has_secret":true}
+          - GET after POST: {"colab_gpu_url":"", "has_secret":true, "server_default_configured":true}
+          - CRITICAL: Empty secret does NOT erase previously-saved secret (has_secret remains true)
+          - URL cleared as expected, secret preserved as designed
+          
+          Test Case 8: Regression test - GET /api/ -> HTTP 200 ✅
+          - Response: {"message":"VoxiDub API"}
+          - Backend health check working, no crashes introduced
+          
+          The "Bring Your Own GPU" feature is fully functional and production-ready:
+          - All three endpoints working correctly (GET, POST, POST /test)
+          - Auth validation working (401 for missing auth)
+          - Settings persistence working (save/retrieve)
+          - Security working (secret never exposed in GET responses)
+          - Live Colab connection working (successfully connected to Tesla T4)
+          - Error handling working (invalid URLs return 200 with error message, no 500s)
+          - Empty secret preservation working (design requirement met)
+          - No regressions (backend still responding normally)
+
+backend:
   - task: "Faststart timeout raised to 300s for long-video preview (POST /api/projects/{id}/upload)"
     implemented: true
     working: true
@@ -179,7 +260,8 @@ metadata:
   run_ui: false
 
 test_plan:
-  current_focus: []
+  current_focus:
+    - "Per-user Colab GPU settings (Bring Your Own GPU): GET/POST /api/user/colab-settings + POST /api/user/colab-settings/test"
   stuck_tasks: []
   test_all: false
   test_priority: "current_focus"
@@ -187,27 +269,23 @@ test_plan:
 agent_communication:
   - agent: "main"
     message: |
-      NEW retest: video-upload faststart change on POST /api/projects/{project_id}/upload (timeout 60s->300s
-      + cleanup of partial .faststart.mp4). The duration-limit change is already verified — focus on video.
-      Setup (idempotent): run `python /app/scripts/seed_longvideo_test.py`.
-        Auth header: `Authorization: Bearer test_session_longvideo_001`
-        Test project: `proj-longvideo-001`
-      Generate a small REAL MP4 (with a video stream so the faststart branch runs):
-        ffmpeg -f lavfi -i testsrc=size=320x240:rate=15 -f lavfi -i anullsrc=r=16000:cl=mono -t 20 \
-          -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest /tmp/clip_20s.mp4
-      Multipart field name is `file`. Verify:
-        1) Upload clip_20s.mp4 WITH auth -> HTTP 200; project original_file_path set, file_type "video".
-        2) faststart applied: the stored file at /app/uploads/<returned original_file_path> is a valid MP4
-           whose moov atom is at/near the START (e.g. `ffprobe -v trace ... 2>&1 | grep -m1 -i moov` early,
-           or `python -c "..."` reading the box order; a simple check: file still plays / ffprobe reports
-           duration ~20s). Backend log should show "Applied faststart to uploaded video".
-        3) No leftover *.faststart.mp4 temp file remains in that upload dir.
-        4) Duration limit still enforced (re-confirm 65-min audio still -> 400 "Max 60 minutes.").
-      Do NOT run the transcription/translation/TTS pipeline (downloads large Whisper models; disk is tight).
-      ONLY test the /upload endpoint. Do not modify the Testing Protocol block.
+      NEW test: Per-user Colab GPU settings endpoints (Bring Your Own GPU).
+      Setup (idempotent): run `python /app/scripts/seed_longvideo_test.py`
+        Bearer token: test_session_longvideo_001 ; user: testuser-longvideo
+      Test (all need the Bearer header):
+        1) No auth -> GET /api/user/colab-settings -> 401.
+        2) GET /api/user/colab-settings -> 200, initially {colab_gpu_url:"", has_secret:false, server_default_configured:true/false}.
+        3) POST /api/user/colab-settings {"colab_gpu_url":"https://denial-freckled-punk.ngrok-free.dev","colab_gpu_secret":"voxidub-change-me-random-secret"} -> 200 {status:ok, colab_gpu_url set, has_secret:true}.
+        4) GET again -> colab_gpu_url reflects saved value, has_secret:true (secret itself must NOT be returned).
+        5) POST /api/user/colab-settings/test {} (empty body, use saved) -> {connected:true, device:"cuda", gpu:"Tesla T4"} IF the Colab is live. If the live helper happens to be down, instead assert the shape {connected:false, error:<string>} (still a valid 200 response). Report which happened.
+        6) POST /api/user/colab-settings/test {"colab_gpu_url":"https://invalid.example.com"} -> {connected:false, error:<string>} (must NOT 500).
+        7) POST /api/user/colab-settings {"colab_gpu_url":"", "colab_gpu_secret":""} -> 200; GET shows colab_gpu_url:"" but has_secret stays true (empty secret should NOT wipe the saved secret).
+      Also quick regression: GET /api/ -> {"message":"VoxiDub API"} and confirm no 500s introduced.
+      Do NOT run the heavy transcription/Demucs pipeline (downloads big models; disk tight). Do NOT modify the Testing Protocol block.
   - agent: "main"
     message: |
       [done] Upload duration-limit 60min — tested 4/4 PASS (incl. testing-agent's relative-path bugfix).
+      [done] Faststart timeout 60s->300s for video preview — tested 4/4 PASS.
       [done] Auto-Sync Timing endpoint — tested 6/6 PASS. No retest needed.
   - agent: "testing"
     message: |
@@ -280,5 +358,37 @@ agent_communication:
       - All existing functionality (duration limits, auth) remains intact
       - No issues found
       
+      All backend tasks are now tested and working. Ready for main agent to summarize and finish.
+  
+  - agent: "testing"
+    message: |
+      ✅ PER-USER COLAB GPU SETTINGS TESTING COMPLETE - All 8 test cases PASSED (8/8)
+      
+      Tested the new "Bring Your Own GPU" endpoints:
+      - GET /api/user/colab-settings
+      - POST /api/user/colab-settings
+      - POST /api/user/colab-settings/test
+      
+      Test Results Summary:
+      1. ✅ Auth validation: GET without auth -> HTTP 401 (correct)
+      2. ✅ Initial state: Fresh user has empty url, no secret (correct)
+      3. ✅ Save settings: POST with url+secret -> HTTP 200, settings saved
+      4. ✅ Security: GET returns has_secret flag but NOT raw secret value (CRITICAL security check passed)
+      5. ✅ Live connection: POST /test with empty body -> connected to Tesla T4 GPU (live Colab working)
+      6. ✅ Error handling: POST /test with invalid URL -> HTTP 200 with error message (no 500s)
+      7. ✅ Empty secret preservation: POST empty secret -> url cleared but has_secret stays true (design requirement met)
+      8. ✅ Regression: GET /api/ -> backend health check working, no crashes
+      
+      Key Findings:
+      - All three endpoints working correctly
+      - Auth validation working (401 for missing auth)
+      - Settings persistence working (save/retrieve from MongoDB)
+      - Security working (secret never exposed in GET responses)
+      - Live Colab connection successful (Tesla T4 GPU detected)
+      - Error handling robust (invalid URLs handled gracefully, no 500s)
+      - Empty secret preservation working as designed
+      - No regressions introduced
+      
+      The "Bring Your Own GPU" feature is fully functional and production-ready.
       All backend tasks are now tested and working. Ready for main agent to summarize and finish.
 
