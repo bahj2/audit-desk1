@@ -1,335 +1,373 @@
 #!/usr/bin/env python3
 """
-Backend test for streaming chunked upload on POST /api/projects/{project_id}/upload
-Tests the new bounded-memory implementation that writes files in 1MB chunks.
+GPU Gate Feature Testing
+Tests the new GPU Gate feature that requires users to have their own live Colab GPU
+before they can create projects or upload media.
 """
 import requests
-import os
-import subprocess
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import sys
 from pathlib import Path
 
-# Configuration
+# Base URL from frontend/.env
 BASE_URL = "https://check-it-30.preview.emergentagent.com/api"
-AUTH_TOKEN = "test_session_longvideo_001"
-PROJECT_ID = "proj-longvideo-001"
-HEADERS = {"Authorization": f"Bearer {AUTH_TOKEN}"}
 
-# Test files
-CLIP_20S = "/tmp/clip_20s.mp4"
-OVER_65MIN = "/tmp/over_65min.mp3"
-UPLOAD_DIR = Path("/app/uploads")
+# Test tokens from seed_gpu_gate_test.py
+TOKENS = {
+    "noGPU": "test_session_gpugate_noGPU",
+    "badGPU": "test_session_gpugate_badGPU",
+    "liveGPU": "test_session_gpugate_liveGPU",
+}
 
-def print_test(test_num, description):
-    print(f"\n{'='*80}")
-    print(f"TEST CASE {test_num}: {description}")
-    print('='*80)
+# Pre-seeded project IDs
+PROJECTS = {
+    "noGPU": "proj-gpugate-nogpu",
+    "badGPU": "proj-gpugate-bad",
+    "liveGPU": "proj-gpugate-live",
+}
 
-def upload_file(file_path, auth_headers=None, project_id=PROJECT_ID):
-    """Upload a file to the project."""
-    url = f"{BASE_URL}/projects/{project_id}/upload"
-    with open(file_path, 'rb') as f:
-        files = {'file': (os.path.basename(file_path), f)}
-        headers = auth_headers if auth_headers else {}
-        response = requests.post(url, files=files, headers=headers, timeout=120)
-    return response
+def headers(token):
+    """Return headers with Bearer token"""
+    return {"Authorization": f"Bearer {token}"}
 
-def check_backend_health():
-    """Check if backend is still responding."""
-    response = requests.get(f"{BASE_URL.rsplit('/api', 1)[0]}/api/", timeout=10)
-    return response
+def test_gpu_status():
+    """Test 1: GET /api/user/gpu-status for each token"""
+    print("\n" + "="*80)
+    print("TEST 1: GET /api/user/gpu-status")
+    print("="*80)
+    
+    results = []
+    
+    # Test noGPU user
+    print("\n[1a] Testing noGPU user (no GPU configured)...")
+    resp = requests.get(f"{BASE_URL}/user/gpu-status", headers=headers(TOKENS["noGPU"]))
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
+    
+    if resp.status_code == 200:
+        data = resp.json()
+        if data.get("url_set") == False and data.get("connected") == False:
+            print("✅ PASS: noGPU user returns url_set=false, connected=false")
+            results.append(True)
+        else:
+            print(f"❌ FAIL: Expected url_set=false, connected=false, got {data}")
+            results.append(False)
+    else:
+        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
+        results.append(False)
+    
+    # Test badGPU user
+    print("\n[1b] Testing badGPU user (offline GPU URL)...")
+    resp = requests.get(f"{BASE_URL}/user/gpu-status", headers=headers(TOKENS["badGPU"]))
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
+    
+    if resp.status_code == 200:
+        data = resp.json()
+        if data.get("connected") == False:
+            print("✅ PASS: badGPU user returns connected=false")
+            results.append(True)
+        else:
+            print(f"❌ FAIL: Expected connected=false, got {data}")
+            results.append(False)
+    else:
+        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
+        results.append(False)
+    
+    # Test liveGPU user
+    print("\n[1c] Testing liveGPU user (mock live GPU)...")
+    resp = requests.get(f"{BASE_URL}/user/gpu-status", headers=headers(TOKENS["liveGPU"]))
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
+    
+    if resp.status_code == 200:
+        data = resp.json()
+        if data.get("connected") == True and data.get("gpu") == "Mock Tesla T4":
+            print("✅ PASS: liveGPU user returns connected=true, gpu='Mock Tesla T4'")
+            results.append(True)
+        else:
+            print(f"❌ FAIL: Expected connected=true, gpu='Mock Tesla T4', got {data}")
+            results.append(False)
+    else:
+        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
+        results.append(False)
+    
+    return all(results)
 
-def get_ffprobe_duration(file_path):
-    """Get media duration using ffprobe."""
+def test_create_project():
+    """Test 2: POST /api/projects with {"title":"t"} for each token"""
+    print("\n" + "="*80)
+    print("TEST 2: POST /api/projects (create project gate)")
+    print("="*80)
+    
+    results = []
+    
+    # Test noGPU user - should get 403 GPU_NOT_CONNECTED
+    print("\n[2a] Testing noGPU user (should get 403 GPU_NOT_CONNECTED)...")
+    resp = requests.post(
+        f"{BASE_URL}/projects",
+        headers=headers(TOKENS["noGPU"]),
+        json={"title": "Test Project NoGPU"}
+    )
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
+    
+    if resp.status_code == 403:
+        data = resp.json()
+        detail = data.get("detail", {})
+        if detail.get("code") == "GPU_NOT_CONNECTED":
+            print("✅ PASS: noGPU user gets 403 with code=GPU_NOT_CONNECTED")
+            results.append(True)
+        else:
+            print(f"❌ FAIL: Expected code=GPU_NOT_CONNECTED, got {detail}")
+            results.append(False)
+    else:
+        print(f"❌ FAIL: Expected 403, got {resp.status_code}")
+        results.append(False)
+    
+    # Test badGPU user - should get 403 GPU_OFFLINE
+    print("\n[2b] Testing badGPU user (should get 403 GPU_OFFLINE)...")
+    resp = requests.post(
+        f"{BASE_URL}/projects",
+        headers=headers(TOKENS["badGPU"]),
+        json={"title": "Test Project BadGPU"}
+    )
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
+    
+    if resp.status_code == 403:
+        data = resp.json()
+        detail = data.get("detail", {})
+        if detail.get("code") == "GPU_OFFLINE":
+            print("✅ PASS: badGPU user gets 403 with code=GPU_OFFLINE")
+            results.append(True)
+        else:
+            print(f"❌ FAIL: Expected code=GPU_OFFLINE, got {detail}")
+            results.append(False)
+    else:
+        print(f"❌ FAIL: Expected 403, got {resp.status_code}")
+        results.append(False)
+    
+    # Test liveGPU user - should get 200 (project created)
+    print("\n[2c] Testing liveGPU user (should get 200, project created)...")
+    resp = requests.post(
+        f"{BASE_URL}/projects",
+        headers=headers(TOKENS["liveGPU"]),
+        json={"title": "Test Project LiveGPU"}
+    )
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
+    
+    if resp.status_code == 200:
+        data = resp.json()
+        if "project_id" in data:
+            print("✅ PASS: liveGPU user successfully created project")
+            results.append(True)
+        else:
+            print(f"❌ FAIL: Expected project_id in response, got {data}")
+            results.append(False)
+    else:
+        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
+        results.append(False)
+    
+    return all(results)
+
+def test_upload_gate():
+    """Test 3: POST /api/projects/{id}/upload on pre-seeded projects"""
+    print("\n" + "="*80)
+    print("TEST 3: POST /api/projects/{id}/upload (upload gate)")
+    print("="*80)
+    
+    # First, generate a tiny test video
+    print("\n[Setup] Generating test video file...")
+    import subprocess
+    video_path = "/tmp/clip_5s.mp4"
     cmd = [
-        'ffprobe', '-v', 'error',
-        '-show_entries', 'format=duration',
-        '-of', 'default=nokey=1:noprint_wrappers=1',
-        str(file_path)
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15",
+        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "5",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-shortest", video_path
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-    if result.returncode == 0 and result.stdout.strip():
-        return float(result.stdout.strip())
-    return None
-
-def check_moov_mdat_order(file_path, read_bytes=200*1024):
-    """Check if moov atom appears before mdat atom (faststart verification)."""
-    with open(file_path, 'rb') as f:
-        data = f.read(read_bytes)
-    moov_offset = data.find(b'moov')
-    mdat_offset = data.find(b'mdat')
-    return moov_offset, mdat_offset
-
-def find_leftover_files(project_id):
-    """Find any leftover partial files in the project's upload directory."""
-    # Pattern: /app/uploads/voxidub/uploads/{user_id}/{project_id}/
-    pattern = f"**/uploads/**/{project_id}/*"
-    files = list(UPLOAD_DIR.glob(pattern))
-    return files
-
-# ============================================================================
-# TEST CASE 1: Upload 20s video with auth -> HTTP 200, file complete
-# ============================================================================
-print_test(1, "Upload 20s video with auth -> HTTP 200, file complete")
-
-response = upload_file(CLIP_20S, HEADERS)
-print(f"Status Code: {response.status_code}")
-print(f"Response: {response.json() if response.status_code == 200 else response.text}")
-
-if response.status_code == 200:
-    data = response.json()
-    file_type = data.get('file_type')
-    original_file_path = data.get('original_file_path')
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"❌ FAIL: Could not generate test video: {result.stderr}")
+        return False
+    print(f"✅ Generated test video: {video_path}")
     
-    print(f"\n✓ Upload successful")
-    print(f"  - file_type: {file_type}")
-    print(f"  - original_file_path: {original_file_path}")
+    results = []
     
-    # Verify file exists and is complete
-    if original_file_path:
-        stored_file = UPLOAD_DIR / original_file_path
-        if stored_file.exists():
-            print(f"\n✓ File exists at: {stored_file}")
-            file_size = stored_file.stat().st_size
-            print(f"  - File size: {file_size:,} bytes ({file_size/1024:.1f} KB)")
-            
-            # Check duration with ffprobe
-            duration = get_ffprobe_duration(stored_file)
-            if duration:
-                print(f"  - Duration (ffprobe): {duration:.2f} seconds")
-                if 19 <= duration <= 21:
-                    print(f"  ✓ Duration is correct (~20s)")
-                    test1_result = "PASS"
-                else:
-                    print(f"  ✗ Duration mismatch (expected ~20s, got {duration:.2f}s)")
-                    test1_result = "FAIL"
-            else:
-                print(f"  ✗ Could not determine duration")
-                test1_result = "FAIL"
+    # Test noGPU user - should get 403 GPU_NOT_CONNECTED
+    print("\n[3a] Testing noGPU user upload (should get 403 GPU_NOT_CONNECTED)...")
+    with open(video_path, "rb") as f:
+        resp = requests.post(
+            f"{BASE_URL}/projects/{PROJECTS['noGPU']}/upload",
+            headers=headers(TOKENS["noGPU"]),
+            files={"file": ("test.mp4", f, "video/mp4")}
+        )
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
+    
+    if resp.status_code == 403:
+        data = resp.json()
+        detail = data.get("detail", {})
+        if detail.get("code") == "GPU_NOT_CONNECTED":
+            print("✅ PASS: noGPU user upload gets 403 with code=GPU_NOT_CONNECTED")
+            results.append(True)
         else:
-            print(f"\n✗ File does not exist at: {stored_file}")
-            test1_result = "FAIL"
+            print(f"❌ FAIL: Expected code=GPU_NOT_CONNECTED, got {detail}")
+            results.append(False)
     else:
-        print(f"\n✗ No original_file_path in response")
-        test1_result = "FAIL"
-else:
-    print(f"\n✗ Upload failed with status {response.status_code}")
-    test1_result = "FAIL"
-
-print(f"\nTEST CASE 1: {test1_result}")
-
-# Store the file path for later tests
-test1_file_path = stored_file if response.status_code == 200 and original_file_path else None
-
-# ============================================================================
-# TEST CASE 2: Verify faststart applied (moov before mdat)
-# ============================================================================
-print_test(2, "Verify faststart applied (moov atom before mdat)")
-
-if test1_file_path and test1_file_path.exists():
-    moov_offset, mdat_offset = check_moov_mdat_order(test1_file_path)
+        print(f"❌ FAIL: Expected 403, got {resp.status_code}")
+        results.append(False)
     
-    print(f"moov atom offset: {moov_offset} bytes")
-    print(f"mdat atom offset: {mdat_offset} bytes")
+    # Test badGPU user - should get 403 GPU_OFFLINE
+    print("\n[3b] Testing badGPU user upload (should get 403 GPU_OFFLINE)...")
+    with open(video_path, "rb") as f:
+        resp = requests.post(
+            f"{BASE_URL}/projects/{PROJECTS['badGPU']}/upload",
+            headers=headers(TOKENS["badGPU"]),
+            files={"file": ("test.mp4", f, "video/mp4")}
+        )
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
     
-    if moov_offset != -1 and mdat_offset != -1:
-        if moov_offset < mdat_offset:
-            print(f"\n✓ moov atom appears BEFORE mdat atom (faststart correctly applied)")
-            print(f"  - moov is at byte {moov_offset}")
-            print(f"  - mdat is at byte {mdat_offset}")
-            print(f"  - File is progressively seekable for browser preview")
-            
-            # Check backend log for faststart message
-            log_check = subprocess.run(
-                ["tail", "-n", "100", "/var/log/supervisor/backend.err.log"],
-                capture_output=True, text=True, timeout=5
-            )
-            if "Applied faststart to uploaded video" in log_check.stdout:
-                print(f"\n✓ Backend log confirms: 'Applied faststart to uploaded video'")
-                test2_result = "PASS"
-            else:
-                print(f"\n⚠ Backend log does not show faststart message (may have scrolled off)")
-                test2_result = "PASS"  # Still pass if atoms are in correct order
+    if resp.status_code == 403:
+        data = resp.json()
+        detail = data.get("detail", {})
+        if detail.get("code") == "GPU_OFFLINE":
+            print("✅ PASS: badGPU user upload gets 403 with code=GPU_OFFLINE")
+            results.append(True)
         else:
-            print(f"\n✗ moov atom appears AFTER mdat atom (faststart NOT applied)")
-            test2_result = "FAIL"
+            print(f"❌ FAIL: Expected code=GPU_OFFLINE, got {detail}")
+            results.append(False)
     else:
-        print(f"\n✗ Could not find moov/mdat atoms in file")
-        test2_result = "FAIL"
-else:
-    print(f"\n✗ Cannot test - file from Test Case 1 not available")
-    test2_result = "SKIP"
-
-print(f"\nTEST CASE 2: {test2_result}")
-
-# ============================================================================
-# TEST CASE 3: CONCURRENCY - Upload 4-5 times in parallel
-# ============================================================================
-print_test(3, "CONCURRENCY - Upload 20s video 5 times in parallel")
-
-def concurrent_upload(index):
-    """Upload file and return result."""
-    try:
-        start = time.time()
-        response = upload_file(CLIP_20S, HEADERS)
-        elapsed = time.time() - start
-        return {
-            'index': index,
-            'status': response.status_code,
-            'elapsed': elapsed,
-            'success': response.status_code == 200,
-            'response': response.json() if response.status_code == 200 else response.text[:200]
-        }
-    except Exception as e:
-        return {
-            'index': index,
-            'status': 'ERROR',
-            'elapsed': 0,
-            'success': False,
-            'response': str(e)
-        }
-
-print("Starting 5 concurrent uploads...")
-start_time = time.time()
-
-with ThreadPoolExecutor(max_workers=5) as executor:
-    futures = [executor.submit(concurrent_upload, i) for i in range(1, 6)]
-    results = [future.result() for future in as_completed(futures)]
-
-total_time = time.time() - start_time
-
-# Sort results by index for consistent output
-results.sort(key=lambda x: x['index'])
-
-print(f"\nConcurrent upload results (total time: {total_time:.2f}s):")
-all_success = True
-for result in results:
-    status_icon = "✓" if result['success'] else "✗"
-    print(f"  {status_icon} Upload {result['index']}: HTTP {result['status']} ({result['elapsed']:.2f}s)")
-    if not result['success']:
-        all_success = False
-        print(f"      Error: {result['response']}")
-
-# Check if backend is still alive
-print("\nChecking backend health after concurrent uploads...")
-try:
-    health_response = check_backend_health()
-    if health_response.status_code == 200 and health_response.json().get('message') == 'VoxiDub API':
-        print(f"✓ Backend still responding: {health_response.json()}")
-        backend_alive = True
-    else:
-        print(f"✗ Backend response unexpected: {health_response.status_code} {health_response.text}")
-        backend_alive = False
-except Exception as e:
-    print(f"✗ Backend health check failed: {e}")
-    backend_alive = False
-
-if all_success and backend_alive:
-    print(f"\n✓ All 5 concurrent uploads succeeded, no 500s, no connection drops")
-    print(f"✓ Backend did not crash (still responding to GET /api/)")
-    test3_result = "PASS"
-else:
-    print(f"\n✗ Concurrency test failed")
-    if not all_success:
-        print(f"  - Some uploads failed")
-    if not backend_alive:
-        print(f"  - Backend crashed or not responding")
-    test3_result = "FAIL"
-
-print(f"\nTEST CASE 3: {test3_result}")
-
-# ============================================================================
-# TEST CASE 4: Duration cap enforcement + no leftover files
-# ============================================================================
-print_test(4, "Duration cap enforcement (65min file) + no leftover files")
-
-# Get list of files before upload
-files_before = find_leftover_files(PROJECT_ID)
-print(f"Files in project directory before upload: {len(files_before)}")
-
-response = upload_file(OVER_65MIN, HEADERS)
-print(f"\nStatus Code: {response.status_code}")
-
-if response.status_code == 400:
-    error_detail = response.json().get('detail', '')
-    print(f"Response: {response.json()}")
+        print(f"❌ FAIL: Expected 403, got {resp.status_code}")
+        results.append(False)
     
-    if "Max 60 minutes" in error_detail:
-        print(f"\n✓ Upload correctly rejected with 'Max 60 minutes' message")
-        
-        # Check for leftover files
-        time.sleep(1)  # Give filesystem a moment
-        files_after = find_leftover_files(PROJECT_ID)
-        print(f"\nFiles in project directory after rejected upload: {len(files_after)}")
-        
-        # Check if any new files were added
-        new_files = set(files_after) - set(files_before)
-        if new_files:
-            print(f"\n✗ Found {len(new_files)} leftover file(s) from rejected upload:")
-            for f in new_files:
-                print(f"  - {f} ({f.stat().st_size:,} bytes)")
-            test4_result = "FAIL"
+    # Test liveGPU user - should get 200 (file accepted)
+    print("\n[3c] Testing liveGPU user upload (should get 200, file accepted)...")
+    with open(video_path, "rb") as f:
+        resp = requests.post(
+            f"{BASE_URL}/projects/{PROJECTS['liveGPU']}/upload",
+            headers=headers(TOKENS["liveGPU"]),
+            files={"file": ("test.mp4", f, "video/mp4")}
+        )
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {json.dumps(resp.json(), indent=2)}")
+    
+    if resp.status_code == 200:
+        data = resp.json()
+        if "original_file_path" in data:
+            print("✅ PASS: liveGPU user upload successful")
+            results.append(True)
         else:
-            print(f"\n✓ No leftover partial files (stream helper deleted partial file on rejection)")
-            test4_result = "PASS"
+            print(f"❌ FAIL: Expected original_file_path in response, got {data}")
+            results.append(False)
     else:
-        print(f"\n✗ Error message does not contain 'Max 60 minutes'")
-        test4_result = "FAIL"
-else:
-    print(f"Response: {response.text[:500]}")
-    print(f"\n✗ Expected HTTP 400, got {response.status_code}")
-    test4_result = "FAIL"
+        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
+        results.append(False)
+    
+    return all(results)
 
-print(f"\nTEST CASE 4: {test4_result}")
+def test_regression():
+    """Test 4: Regression tests - non-gated endpoints should still work"""
+    print("\n" + "="*80)
+    print("TEST 4: Regression tests (non-gated endpoints)")
+    print("="*80)
+    
+    results = []
+    
+    # Test GET /api/projects with noGPU user - should work (200)
+    print("\n[4a] Testing GET /api/projects with noGPU user (should get 200)...")
+    resp = requests.get(f"{BASE_URL}/projects", headers=headers(TOKENS["noGPU"]))
+    print(f"Status: {resp.status_code}")
+    if resp.status_code == 200:
+        print("✅ PASS: GET /api/projects works for noGPU user")
+        results.append(True)
+    else:
+        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
+        results.append(False)
+    
+    # Test GET /api/auth/me with noGPU user - should work (200)
+    print("\n[4b] Testing GET /api/auth/me with noGPU user (should get 200)...")
+    resp = requests.get(f"{BASE_URL}/auth/me", headers=headers(TOKENS["noGPU"]))
+    print(f"Status: {resp.status_code}")
+    if resp.status_code == 200:
+        print("✅ PASS: GET /api/auth/me works for noGPU user")
+        results.append(True)
+    else:
+        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
+        results.append(False)
+    
+    # Test GET /api/user/colab-settings with noGPU user - should work (200)
+    print("\n[4c] Testing GET /api/user/colab-settings with noGPU user (should get 200)...")
+    resp = requests.get(f"{BASE_URL}/user/colab-settings", headers=headers(TOKENS["noGPU"]))
+    print(f"Status: {resp.status_code}")
+    if resp.status_code == 200:
+        print("✅ PASS: GET /api/user/colab-settings works for noGPU user")
+        results.append(True)
+    else:
+        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
+        results.append(False)
+    
+    # Test GET /api/user/gpu-status without auth - should get 401
+    print("\n[4d] Testing GET /api/user/gpu-status without auth (should get 401)...")
+    resp = requests.get(f"{BASE_URL}/user/gpu-status")
+    print(f"Status: {resp.status_code}")
+    if resp.status_code == 401:
+        print("✅ PASS: GET /api/user/gpu-status without auth returns 401")
+        results.append(True)
+    else:
+        print(f"❌ FAIL: Expected 401, got {resp.status_code}")
+        results.append(False)
+    
+    # Test POST /api/projects without auth - should get 401
+    print("\n[4e] Testing POST /api/projects without auth (should get 401)...")
+    resp = requests.post(f"{BASE_URL}/projects", json={"title": "Test"})
+    print(f"Status: {resp.status_code}")
+    if resp.status_code == 401:
+        print("✅ PASS: POST /api/projects without auth returns 401")
+        results.append(True)
+    else:
+        print(f"❌ FAIL: Expected 401, got {resp.status_code}")
+        results.append(False)
+    
+    return all(results)
 
-# ============================================================================
-# TEST CASE 5: No auth header -> HTTP 401
-# ============================================================================
-print_test(5, "Upload without auth header -> HTTP 401")
+def main():
+    """Run all GPU Gate tests"""
+    print("\n" + "="*80)
+    print("GPU GATE FEATURE TESTING")
+    print("="*80)
+    print(f"Base URL: {BASE_URL}")
+    print(f"Test tokens: {list(TOKENS.keys())}")
+    print(f"Pre-seeded projects: {list(PROJECTS.keys())}")
+    
+    all_passed = True
+    
+    # Run all tests
+    test1_passed = test_gpu_status()
+    test2_passed = test_create_project()
+    test3_passed = test_upload_gate()
+    test4_passed = test_regression()
+    
+    # Summary
+    print("\n" + "="*80)
+    print("TEST SUMMARY")
+    print("="*80)
+    print(f"Test 1 (GET /api/user/gpu-status): {'✅ PASS' if test1_passed else '❌ FAIL'}")
+    print(f"Test 2 (POST /api/projects gate): {'✅ PASS' if test2_passed else '❌ FAIL'}")
+    print(f"Test 3 (POST /api/projects/{{id}}/upload gate): {'✅ PASS' if test3_passed else '❌ FAIL'}")
+    print(f"Test 4 (Regression tests): {'✅ PASS' if test4_passed else '❌ FAIL'}")
+    
+    all_passed = test1_passed and test2_passed and test3_passed and test4_passed
+    
+    if all_passed:
+        print("\n🎉 ALL TESTS PASSED!")
+        return 0
+    else:
+        print("\n❌ SOME TESTS FAILED")
+        return 1
 
-response = upload_file(CLIP_20S, auth_headers={})
-print(f"Status Code: {response.status_code}")
-
-if response.status_code == 401:
-    print(f"Response: {response.json()}")
-    print(f"\n✓ Auth validation working correctly (HTTP 401)")
-    test5_result = "PASS"
-else:
-    print(f"Response: {response.text[:500]}")
-    print(f"\n✗ Expected HTTP 401, got {response.status_code}")
-    test5_result = "FAIL"
-
-print(f"\nTEST CASE 5: {test5_result}")
-
-# ============================================================================
-# SUMMARY
-# ============================================================================
-print("\n" + "="*80)
-print("STREAMING CHUNKED UPLOAD TEST SUMMARY")
-print("="*80)
-
-test_results = [
-    ("Test 1: Upload 20s video with auth", test1_result),
-    ("Test 2: Faststart applied (moov before mdat)", test2_result),
-    ("Test 3: Concurrency (5 parallel uploads)", test3_result),
-    ("Test 4: Duration cap + no leftover files", test4_result),
-    ("Test 5: Auth validation (401 without token)", test5_result),
-]
-
-passed = sum(1 for _, result in test_results if result == "PASS")
-failed = sum(1 for _, result in test_results if result == "FAIL")
-skipped = sum(1 for _, result in test_results if result == "SKIP")
-
-for test_name, result in test_results:
-    icon = "✓" if result == "PASS" else ("✗" if result == "FAIL" else "⊘")
-    print(f"{icon} {test_name}: {result}")
-
-print(f"\nTotal: {passed} PASSED, {failed} FAILED, {skipped} SKIPPED")
-
-if failed == 0 and skipped == 0:
-    print("\n🎉 ALL TESTS PASSED - Streaming chunked upload is working correctly!")
-    exit(0)
-else:
-    print(f"\n⚠ SOME TESTS FAILED OR SKIPPED")
-    exit(1)
+if __name__ == "__main__":
+    sys.exit(main())

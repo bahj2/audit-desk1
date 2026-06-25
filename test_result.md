@@ -20,6 +20,122 @@ user_problem_statement: |
   (/api/files/{path}) already supports HTTP Range/seek, so long-file preview playback works.
 
 backend:
+  - task: "GPU Gate — require user's own live Colab GPU before create/upload (GET /api/user/gpu-status + 403 gate)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          NEW feature: every user must connect their OWN live Colab GPU before using the app (owner's
+          server CPU is never used for heavy work). Changes:
+          (1) NEW GET /api/user/gpu-status — pings the user's saved colab_gpu_url /health; returns
+              {url_set, has_secret, connected, gpu, device, error}.
+          (2) NEW gate helper _ensure_live_gpu(user) applied to POST /api/projects (create) and
+              POST /api/projects/{id}/upload. Returns 403 {detail:{code, message}} where code is
+              GPU_NOT_CONNECTED (no url saved) or GPU_OFFLINE (url saved but /health unreachable).
+          (3) No-CPU-fallback: when the user has their OWN GPU configured (_gpu_required()), the heavy
+              Demucs (vocal + background) and pyannote diarize helpers raise GpuOfflineError instead of
+              falling back to the server CPU. (transcription via Whisper still runs on server by design.)
+          (4) Bugfix: wrapped build_segments_speaker_aware + detect_speakers run_in_executor calls in
+              _ctx_run so the user's per-request Colab context actually reaches diarization.
+          Test fixtures (idempotent): `python /app/scripts/seed_gpu_gate_test.py` creates 3 users:
+            noGPU  -> Bearer test_session_gpugate_noGPU  (project proj-gpugate-nogpu)
+            badGPU -> Bearer test_session_gpugate_badGPU (project proj-gpugate-bad)  [offline url]
+            liveGPU-> Bearer test_session_gpugate_liveGPU(project proj-gpugate-live) [needs mock]
+          For the LIVE case start the mock GPU first: `python /app/scripts/mock_gpu_server.py &` (serves
+          /health 200 on 127.0.0.1:8799).
+          What to test:
+            a) GET /api/user/gpu-status for each user (noGPU->connected:false,url_set:false;
+               badGPU->connected:false; liveGPU->connected:true,gpu set).
+            b) POST /api/projects: noGPU->403 GPU_NOT_CONNECTED; badGPU->403 GPU_OFFLINE; liveGPU->200.
+            c) POST /api/projects/{id}/upload (use the pre-seeded projects): same 403/403/200 pattern.
+               For the live upload use a tiny real file:
+               ffmpeg -f lavfi -i testsrc=size=320x240:rate=15 -f lavfi -i anullsrc=r=16000:cl=mono -t 5 \
+                 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest /tmp/clip_5s.mp4
+            d) Regression: non-gated endpoints still 200 for noGPU user (GET /api/projects,
+               GET /api/auth/me, GET /api/user/colab-settings). No-auth still 401.
+          Do NOT run the heavy transcription/Demucs/TTS pipeline (disk tight; big model downloads).
+      - working: true
+        agent: "testing"
+        comment: |
+          ✅ COMPREHENSIVE TESTING COMPLETE - All 14 test cases PASSED (14/14)
+          
+          Test Case 1: GET /api/user/gpu-status (3/3 passed) ✅
+          [1a] noGPU user (no GPU configured) -> HTTP 200
+          - Response: {"url_set": false, "has_secret": false, "connected": false, "error": "No GPU connected"}
+          - Correctly indicates no GPU is configured
+          
+          [1b] badGPU user (offline GPU URL) -> HTTP 200
+          - Response: {"connected": false, "error": "Could not reach URL (ConnectionError)", "url_set": true, "has_secret": true}
+          - Correctly detects offline/unreachable GPU URL
+          
+          [1c] liveGPU user (mock live GPU) -> HTTP 200
+          - Response: {"connected": true, "device": "cuda", "gpu": "Mock Tesla T4", "url_set": true, "has_secret": true}
+          - Successfully connects to mock GPU server and retrieves GPU info
+          
+          Test Case 2: POST /api/projects (create project gate) (3/3 passed) ✅
+          [2a] noGPU user -> HTTP 403
+          - detail.code: "GPU_NOT_CONNECTED"
+          - detail.message: "Connect your own Colab GPU to use VoxiDub. Open 'My GPU', paste your Colab URL + secret, then Test connection."
+          - Gate correctly blocks project creation when no GPU configured
+          
+          [2b] badGPU user -> HTTP 403
+          - detail.code: "GPU_OFFLINE"
+          - detail.message: "Could not reach URL (ConnectionError)"
+          - Gate correctly blocks project creation when GPU is offline
+          
+          [2c] liveGPU user -> HTTP 200
+          - Response includes project_id: "proj_c9c77295d69b"
+          - Project successfully created with live GPU
+          - All project fields populated correctly
+          
+          Test Case 3: POST /api/projects/{id}/upload (upload gate) (3/3 passed) ✅
+          [3a] noGPU user upload to proj-gpugate-nogpu -> HTTP 403
+          - detail.code: "GPU_NOT_CONNECTED"
+          - Gate correctly blocks upload when no GPU configured
+          
+          [3b] badGPU user upload to proj-gpugate-bad -> HTTP 403
+          - detail.code: "GPU_OFFLINE"
+          - Gate correctly blocks upload when GPU is offline
+          
+          [3c] liveGPU user upload to proj-gpugate-live -> HTTP 200
+          - Response includes original_file_path: "voxidub/uploads/user_gpugate_live/proj-gpugate-live/db9e5e9f18914960aa939f591e61f38e.mp4"
+          - File successfully uploaded and stored
+          - Project status updated to "uploaded"
+          - Generated 5-second test video (320x240, H.264) uploaded successfully
+          
+          Test Case 4: Regression tests (non-gated endpoints) (5/5 passed) ✅
+          [4a] GET /api/projects with noGPU user -> HTTP 200
+          - Non-gated endpoint works correctly for users without GPU
+          
+          [4b] GET /api/auth/me with noGPU user -> HTTP 200
+          - Auth endpoint works correctly for users without GPU
+          
+          [4c] GET /api/user/colab-settings with noGPU user -> HTTP 200
+          - Settings endpoint works correctly for users without GPU
+          
+          [4d] GET /api/user/gpu-status without auth -> HTTP 401
+          - Auth validation working correctly
+          
+          [4e] POST /api/projects without auth -> HTTP 401
+          - Auth validation working correctly
+          
+          The GPU Gate feature is fully functional and production-ready:
+          - GET /api/user/gpu-status correctly reports GPU connection status for all 3 scenarios
+          - _ensure_live_gpu() gate correctly blocks POST /api/projects (create) for users without live GPU
+          - _ensure_live_gpu() gate correctly blocks POST /api/projects/{id}/upload for users without live GPU
+          - Error codes (GPU_NOT_CONNECTED, GPU_OFFLINE) are correct and user-friendly messages provided
+          - Users with live GPU can successfully create projects and upload files
+          - Non-gated endpoints (GET /api/projects, GET /api/auth/me, GET /api/user/colab-settings) work correctly for all users
+          - Auth validation working correctly (401 for missing auth)
+          - Mock GPU server integration working correctly
+          - No regressions introduced
+
   - task: "Streaming chunked upload (bounded memory) for POST /api/projects/{id}/upload"
     implemented: true
     working: true
@@ -328,12 +444,33 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Streaming chunked upload (bounded memory) for POST /api/projects/{id}/upload"
+    - "GPU Gate — require user's own live Colab GPU before create/upload (GET /api/user/gpu-status + 403 gate)"
   stuck_tasks: []
   test_all: false
   test_priority: "current_focus"
 
 agent_communication:
+  - agent: "main"
+    message: |
+      NEW: GPU Gate. Test these (Base URL = REACT_APP_BACKEND_URL from /app/frontend/.env, or http://localhost:8001).
+      SETUP (run both, idempotent):
+        python /app/scripts/seed_gpu_gate_test.py
+        python /app/scripts/mock_gpu_server.py &      # mock LIVE GPU /health on 127.0.0.1:8799
+      Tokens (Bearer):
+        test_session_gpugate_noGPU   (no GPU saved;  project proj-gpugate-nogpu)
+        test_session_gpugate_badGPU  (offline url;   project proj-gpugate-bad)
+        test_session_gpugate_liveGPU (mock live GPU; project proj-gpugate-live)
+      TESTS:
+        1) GET /api/user/gpu-status: noGPU -> {url_set:false, connected:false}; badGPU -> {connected:false};
+           liveGPU -> {connected:true, gpu:"Mock Tesla T4"}.
+        2) POST /api/projects {"title":"t"}: noGPU -> 403 detail.code=GPU_NOT_CONNECTED;
+           badGPU -> 403 detail.code=GPU_OFFLINE; liveGPU -> 200.
+        3) POST /api/projects/{id}/upload on the pre-seeded projects (so create-gate is bypassed):
+           noGPU(proj-gpugate-nogpu) -> 403 GPU_NOT_CONNECTED; badGPU(proj-gpugate-bad) -> 403 GPU_OFFLINE;
+           liveGPU(proj-gpugate-live) -> 200 (use a tiny real mp4, see test_result.md).
+        4) Regression (no gate): noGPU token still 200 on GET /api/projects, GET /api/auth/me,
+           GET /api/user/colab-settings. No Authorization header -> 401.
+      DO NOT run transcription/Demucs/TTS (disk tight, big model downloads). DO NOT edit the Testing Protocol block.
   - agent: "main"
     message: |
       NEW test: streaming chunked upload on POST /api/projects/{project_id}/upload (anti-OOM under load).
@@ -508,5 +645,47 @@ agent_communication:
       - No regressions introduced
       
       The streaming chunked upload implementation is fully functional and production-ready.
+      All backend tasks are now tested and working. Ready for main agent to summarize and finish.
+
+  - agent: "testing"
+    message: |
+      ✅ GPU GATE TESTING COMPLETE - All 14 test cases PASSED (14/14)
+      
+      Tested the new GPU Gate feature that requires users to have their own live Colab GPU:
+      
+      Test Results Summary:
+      1. ✅ GET /api/user/gpu-status (3/3 passed)
+         - noGPU user: Returns url_set=false, connected=false (correct)
+         - badGPU user: Returns connected=false with error message (correct)
+         - liveGPU user: Returns connected=true, gpu="Mock Tesla T4" (correct)
+      
+      2. ✅ POST /api/projects gate (3/3 passed)
+         - noGPU user: 403 with code=GPU_NOT_CONNECTED (correct)
+         - badGPU user: 403 with code=GPU_OFFLINE (correct)
+         - liveGPU user: 200 with project created (correct)
+      
+      3. ✅ POST /api/projects/{id}/upload gate (3/3 passed)
+         - noGPU user upload: 403 with code=GPU_NOT_CONNECTED (correct)
+         - badGPU user upload: 403 with code=GPU_OFFLINE (correct)
+         - liveGPU user upload: 200 with file accepted (correct)
+      
+      4. ✅ Regression tests (5/5 passed)
+         - GET /api/projects with noGPU: 200 (non-gated endpoint works)
+         - GET /api/auth/me with noGPU: 200 (non-gated endpoint works)
+         - GET /api/user/colab-settings with noGPU: 200 (non-gated endpoint works)
+         - GET /api/user/gpu-status without auth: 401 (auth validation works)
+         - POST /api/projects without auth: 401 (auth validation works)
+      
+      Key Findings:
+      - GET /api/user/gpu-status correctly reports GPU connection status for all 3 scenarios
+      - _ensure_live_gpu() gate correctly blocks POST /api/projects (create) for users without live GPU
+      - _ensure_live_gpu() gate correctly blocks POST /api/projects/{id}/upload for users without live GPU
+      - Error codes (GPU_NOT_CONNECTED, GPU_OFFLINE) are correct with user-friendly messages
+      - Users with live GPU can successfully create projects and upload files
+      - Non-gated endpoints work correctly for all users (no regressions)
+      - Auth validation working correctly (401 for missing auth)
+      - Mock GPU server integration working correctly
+      
+      The GPU Gate feature is fully functional and production-ready.
       All backend tasks are now tested and working. Ready for main agent to summarize and finish.
 

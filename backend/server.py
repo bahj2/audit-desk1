@@ -78,6 +78,22 @@ def _resolve_colab():
         return cfg["url"], cfg.get("secret")
     return COLAB_GPU_URL, COLAB_GPU_SECRET
 
+
+class GpuOfflineError(RuntimeError):
+    """Raised when a per-user ('bring your own GPU') Colab is required for a heavy
+    step but is offline. In this mode we deliberately DO NOT fall back to the
+    server CPU — the user is told to reopen their Colab instead."""
+    pass
+
+
+def _gpu_required():
+    """True when the active request's user has configured their OWN Colab GPU
+    (per-user 'bring your own GPU' mode). In this mode heavy GPU steps
+    (Demucs vocal-removal / background-extraction / diarization) must NOT run on
+    the server CPU — they raise GpuOfflineError if the user's Colab is unreachable."""
+    cfg = _user_colab_ctx.get()
+    return bool(cfg and cfg.get("url"))
+
 def _ctx_run(fn):
     """Wrap a 0-arg callable so it runs inside a COPY of the current context.
     Use as: loop.run_in_executor(None, _ctx_run(lambda: heavy(...)))  — this lets
@@ -923,6 +939,9 @@ def _diarize_turns_local(audio_path: str):
     """Run pyannote diarization locally on CPU. Returns list of
     (start, end, raw_speaker_label). Raises if pyannote is unavailable.
     Feeds an in-memory {waveform, sample_rate} dict to bypass torchcodec."""
+    # In per-user "bring your own GPU" mode, never run pyannote on the server CPU.
+    if _gpu_required():
+        raise GpuOfflineError("Your Colab GPU is offline. Reopen your Colab notebook (Runtime → Run all) and try again.")
     pipeline = get_pyannote_pipeline()
     if pipeline is None:
         raise RuntimeError("pyannote pipeline unavailable")
@@ -979,6 +998,10 @@ def detect_speakers(audio_path: str, segments: list) -> list:
     fallback to SpeechBrain ECAPA + clustering if pyannote is unavailable."""
     try:
         return detect_speakers_pyannote(audio_path, segments)
+    except GpuOfflineError:
+        # Per-user GPU mode: don't run SpeechBrain on the server CPU either —
+        # let the caller assign cheap fallback labels instead.
+        raise
     except Exception as e:
         logger.warning(f"pyannote diarization failed ({e}) — falling back to SpeechBrain ECAPA")
         return detect_speakers_audio(audio_path, segments)
@@ -1230,6 +1253,11 @@ def extract_vocals_for_transcription(audio_path: str) -> str:
         except Exception as e:
             logger.warning(f"Colab GPU vocals unreachable ({e}) — falling back to local CPU Demucs")
 
+    # Per-user GPU mode: don't run Demucs on the server CPU. The caller catches
+    # this and transcribes the raw audio instead — no server CPU is used.
+    if _gpu_required():
+        raise GpuOfflineError("Your Colab GPU is offline (vocal cleanup). Reopen your Colab notebook and try again.")
+
     # ── Fallback: local CPU Demucs ──
     try:
         import torch
@@ -1359,6 +1387,10 @@ def extract_background_audio(video_path: str, project_id: str = None) -> bytes:
             logger.warning(f"Colab GPU /separate returned {r.status_code} — falling back to local CPU")
         except Exception as e:
             logger.warning(f"Colab GPU unreachable ({e}) — falling back to local CPU Demucs")
+
+    # Per-user GPU mode: never run background-separation Demucs on the server CPU.
+    if _gpu_required():
+        raise GpuOfflineError("Your Colab GPU is offline (background music separation). Reopen your Colab notebook and try again.")
 
     CHUNK_SECONDS = 30  # Process 30 seconds at a time
     
@@ -2183,10 +2215,53 @@ async def test_colab_settings(settings: ColabSettings, authorization: str = Head
     return result
 
 
+async def _user_colab_creds(user: "User"):
+    """Return (url, secret) saved on the user doc (stripped)."""
+    doc = await db.users.find_one(
+        {"user_id": user.user_id}, {"_id": 0, "colab_gpu_url": 1, "colab_gpu_secret": 1}
+    ) or {}
+    return (doc.get("colab_gpu_url") or "").strip(), (doc.get("colab_gpu_secret") or "").strip()
+
+
+@api_router.get("/user/gpu-status")
+async def get_gpu_status(authorization: str = Header(None)):
+    """Live readiness check used to GATE the whole app: returns whether the
+    user has their OWN Colab GPU configured AND whether it is reachable right now.
+    The frontend blocks the dashboard until {connected: true}."""
+    user = await get_current_user(authorization)
+    url, secret = await _user_colab_creds(user)
+    if not url:
+        return {"url_set": False, "has_secret": bool(secret), "connected": False, "error": "No GPU connected"}
+    status = await asyncio.get_event_loop().run_in_executor(None, lambda: _ping_colab(url, secret))
+    status["url_set"] = True
+    status["has_secret"] = bool(secret)
+    return status
+
+
+async def _ensure_live_gpu(user: "User"):
+    """Gate: a user may only create projects / upload / process when their OWN
+    Colab GPU is connected AND live. Raises 403 otherwise so heavy work never
+    runs on the owner's server. Returns the live status dict on success."""
+    url, secret = await _user_colab_creds(user)
+    if not url:
+        raise HTTPException(status_code=403, detail={
+            "code": "GPU_NOT_CONNECTED",
+            "message": "Connect your own Colab GPU to use VoxiDub. Open 'My GPU', paste your Colab URL + secret, then Test connection.",
+        })
+    status = await asyncio.get_event_loop().run_in_executor(None, lambda: _ping_colab(url, secret))
+    if not status.get("connected"):
+        raise HTTPException(status_code=403, detail={
+            "code": "GPU_OFFLINE",
+            "message": status.get("error") or "Your Colab GPU is offline. Open your Colab notebook (Runtime → Run all) and try again.",
+        })
+    return status
+
+
 # Project CRUD
 @api_router.post("/projects")
 async def create_project(project: ProjectCreate, authorization: str = Header(None)):
     user = await get_current_user(authorization)
+    await _ensure_live_gpu(user)  # gate: require the user's own live Colab GPU
     project_id = f"proj_{uuid.uuid4().hex[:12]}"
     now = datetime.now(timezone.utc).isoformat()
     doc = {
@@ -2756,6 +2831,7 @@ async def split_segment(project_id: str, req: SplitRequest, authorization: str =
 @api_router.post("/projects/{project_id}/upload")
 async def upload_file(project_id: str, file: UploadFile = File(...), authorization: str = Header(None)):
     user = await get_current_user(authorization)
+    await _ensure_live_gpu(user)  # gate: require the user's own live Colab GPU
     project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -2929,7 +3005,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
             # (fixes "2 people but 1 voice"). Falls back to the old speaker-blind
             # merge + SpeechBrain if diarization is unavailable.
             segments = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: build_segments_speaker_aware(audio_path, raw_segments)
+                None, _ctx_run(lambda: build_segments_speaker_aware(audio_path, raw_segments))
             )
 
             if segments is None:
@@ -2950,7 +3026,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
                 if segments:
                     try:
                         segments = await asyncio.get_event_loop().run_in_executor(
-                            None, lambda: detect_speakers(audio_path, segments)
+                            None, _ctx_run(lambda: detect_speakers(audio_path, segments))
                         )
                     except Exception as e:
                         logger.warning(f"Speaker detection failed, using fallback: {e}")
@@ -4710,9 +4786,12 @@ async def extract_background_endpoint(project_id: str, authorization: str = Head
                 logger.info(f"Background audio extraction complete: {bg_filename}")
             else:
                 queue_status[project_id] = {"status": "error", "step": "error"}
+        except GpuOfflineError as e:
+            logger.warning(f"Background extraction blocked — GPU offline: {e}")
+            queue_status[project_id] = {"status": "error", "step": "error", "code": "GPU_OFFLINE", "error": str(e)}
         except Exception as e:
             logger.error(f"Background extraction error: {e}")
-            queue_status[project_id] = {"status": "error", "step": "error"}
+            queue_status[project_id] = {"status": "error", "step": "error", "error": str(e)}
     
     asyncio.create_task(_bg_extract())
     return {"status": "processing", "message": "Extracting background audio. Removing human voice with AI..."}

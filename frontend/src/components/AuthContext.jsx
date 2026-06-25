@@ -5,6 +5,7 @@ import { useNavigate, Navigate } from "react-router-dom";
 import { toast } from "sonner";
 import { API } from "./constants";
 import { Moon, Sun } from "@phosphor-icons/react";
+import GpuGate from "./GpuGate";
 
 const AuthContext = createContext(null);
 
@@ -13,6 +14,22 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const [token, setToken] = useState(sessionStorage.getItem("session_token"));
   const [isDark, setIsDark] = useState(() => localStorage.getItem("theme") === "dark");
+  // GPU gate: a user must have their OWN live Colab GPU before using the app.
+  const [gpuStatus, setGpuStatus] = useState({ checked: false, connected: false, error: null });
+
+  const checkGpu = useCallback(async () => {
+    const savedToken = sessionStorage.getItem("session_token");
+    if (!savedToken) { setGpuStatus({ checked: true, connected: false, error: "Not signed in" }); return false; }
+    try {
+      const r = await axios.get(`${API}/user/gpu-status`, { headers: { Authorization: `Bearer ${savedToken}` } });
+      const connected = !!r.data.connected;
+      setGpuStatus({ checked: true, connected, error: connected ? null : (r.data.error || "Your GPU is offline") });
+      return connected;
+    } catch {
+      setGpuStatus({ checked: true, connected: false, error: "Could not verify your GPU" });
+      return false;
+    }
+  }, []);
 
   const checkAuth = useCallback(async () => {
     if (window.location.hash?.includes('session_id=')) { setLoading(false); return; }
@@ -22,15 +39,33 @@ export const AuthProvider = ({ children }) => {
       const response = await axios.get(`${API}/auth/me`, { headers: { Authorization: `Bearer ${savedToken}` } });
       setUser(response.data);
       setToken(savedToken);
+      checkGpu();  // verify GPU readiness; ProtectedRoute waits on gpuStatus.checked
     } catch (err) {
       console.warn("Auth check failed:", err.message);
       sessionStorage.removeItem("session_token");
       setToken(null);
       setUser(null);
     } finally { setLoading(false); }
-  }, []);
+  }, [checkGpu]);
 
   useEffect(() => { checkAuth(); }, [checkAuth]);
+
+  // Global interceptor: if any API call is rejected by the GPU gate (403), drop
+  // the user back to the gate immediately (handles a GPU that sleeps mid-session).
+  useEffect(() => {
+    const id = axios.interceptors.response.use(
+      (resp) => resp,
+      (error) => {
+        const detail = error?.response?.data?.detail;
+        const code = detail && typeof detail === "object" ? detail.code : null;
+        if (error?.response?.status === 403 && (code === "GPU_NOT_CONNECTED" || code === "GPU_OFFLINE")) {
+          setGpuStatus({ checked: true, connected: false, error: (detail && detail.message) || "Your GPU is offline" });
+        }
+        return Promise.reject(error);
+      }
+    );
+    return () => axios.interceptors.response.eject(id);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
@@ -41,6 +76,8 @@ export const AuthProvider = ({ children }) => {
   const login = (userData, sessionToken) => {
     setUser(userData); setToken(sessionToken);
     sessionStorage.setItem("session_token", sessionToken);
+    setGpuStatus({ checked: false, connected: false, error: null });
+    checkGpu();
   };
 
   const logout = async () => {
@@ -50,10 +87,11 @@ export const AuthProvider = ({ children }) => {
       console.warn("Logout request failed:", err.message);
     }
     sessionStorage.removeItem("session_token"); setUser(null); setToken(null);
+    setGpuStatus({ checked: false, connected: false, error: null });
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout, checkAuth, isDark, toggleTheme }}>
+    <AuthContext.Provider value={{ user, token, loading, login, logout, checkAuth, isDark, toggleTheme, gpuStatus, checkGpu }}>
       {children}
     </AuthContext.Provider>
   );
@@ -97,10 +135,17 @@ export const AuthCallback = () => {
 };
 
 export const ProtectedRoute = ({ children }) => {
-  const { user, loading, isDark } = useAuth();
-  if (loading) return <div className={`min-h-screen flex items-center justify-center ${isDark?'bg-zinc-950':'bg-zinc-50'}`}><Spinner className="w-12 h-12 text-zinc-700 animate-spin" /></div>;
+  const { user, loading, isDark, gpuStatus, checkGpu } = useAuth();
+  const spinner = (
+    <div className={`min-h-screen flex items-center justify-center ${isDark?'bg-zinc-950':'bg-zinc-50'}`}><Spinner className="w-12 h-12 text-zinc-700 animate-spin" /></div>
+  );
+  if (loading) return spinner;
   // Not authenticated → bounce to landing page (don't show blank screen).
   // We use replace so the user can't hit Back into the protected route.
   if (!user) return <Navigate to="/" replace />;
+  // Authenticated, but we haven't verified GPU readiness yet → brief spinner.
+  if (!gpuStatus.checked) return spinner;
+  // No live GPU → mandatory full-screen connect gate (blocks the whole app).
+  if (!gpuStatus.connected) return <GpuGate onConnected={checkGpu} lastError={gpuStatus.error} />;
   return children;
 };
