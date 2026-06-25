@@ -57,6 +57,11 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [ ] Auto-speed segment detection based on text length and duration (P1)
 - [ ] Hybrid Vision + Voice Pipeline (Gemini Vision) (P2)
 
+### Session 2026-06-25 (User: "why can't preview long??" — long-video upload):
+- [x] Raised upload duration cap 10min -> 60min (MAX_DURATION_SECONDS 600 -> 3600) in POST /api/projects/{id}/upload + 400 msg "Max 60 minutes"; frontend hint "Max 60 minutes, 500MB" (Editor.jsx).
+- [x] LATENT BUG found+fixed by testing agent: duration check ran ffprobe on the RELATIVE key (result["path"]) from CWD /app/backend -> file-not-found -> get_media_duration returned 0.0 -> the duration limit was NEVER enforced (any length slipped through). Fixed: local_path = str(LOCAL_STORAGE_DIR / result["path"]). Verified rejection-branch delete_object still resolves correct abs path (pathlib absolute-wins). Backend tested 4/4 (401 no-auth; 30s ok; 15min ok [was the point]; 65min -> 400 "Max 60 minutes").
+- [!] IMPLICATION: because the cap was previously dead code, videos >60min USED to upload and will NOW be rejected. If user's clips exceed 60min, adjust MAX_DURATION_SECONDS. Also "preview long" may be a DIFFERENT symptom (player/faststart timeout=60 on line 2646, or processing) — AWAITING user clarification + screenshot before further change.
+
 
 ### Session 2026-06-25 (Restore after fresh-container reset — "check my project"):
 - [x] Diagnosed: backend STOPPED (KeyError on os.environ['MONGO_URL']) + frontend STOPPED — caused by MISSING `.env` files (lost on container reset; both gitignored).
