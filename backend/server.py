@@ -2652,9 +2652,9 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
                 os.unlink(tmp_out)
         except Exception as e:
             logger.warning(f"faststart failed (non-critical): {e}")
-    # Check video/audio duration limit (10 minutes)
-    MAX_DURATION_SECONDS = 600  # 10 minutes
-    local_path = result["path"]
+    # Check video/audio duration limit (60 minutes)
+    MAX_DURATION_SECONDS = 3600  # 60 minutes
+    local_path = str(LOCAL_STORAGE_DIR / result["path"])
     duration = get_media_duration(local_path)
     if duration > MAX_DURATION_SECONDS:
         # Delete the uploaded file
@@ -2662,7 +2662,7 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
             delete_object(local_path)
         except Exception:
             pass
-        raise HTTPException(status_code=400, detail=f"Video too long ({int(duration // 60)}min {int(duration % 60)}s). Max 10 minutes.")
+        raise HTTPException(status_code=400, detail=f"Video too long ({int(duration // 60)}min {int(duration % 60)}s). Max 60 minutes.")
     await db.projects.update_one(
         {"project_id": project_id},
         {"$set": {
