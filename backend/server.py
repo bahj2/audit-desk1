@@ -138,6 +138,30 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
         f.write(data)
     return {"path": path, "size": len(data)}
 
+
+def _free_disk_gb() -> float:
+    """Free disk space (GB) on the storage volume. Fail-open (large number) if it
+    can't be measured, so we never block uploads due to a stat error."""
+    import shutil
+    try:
+        return shutil.disk_usage(str(LOCAL_STORAGE_DIR)).free / (1024 ** 3)
+    except Exception:
+        return 999.0
+
+
+def _assert_disk_space(min_free_gb: float = None):
+    """Reject with 503 if free disk is below the threshold, so a BURST of
+    simultaneous uploads can't fill the disk and crash the server. Threshold is
+    tunable via env MIN_FREE_DISK_GB (default 1.5 GB)."""
+    if min_free_gb is None:
+        min_free_gb = float(os.environ.get("MIN_FREE_DISK_GB", "1.5"))
+    if _free_disk_gb() < min_free_gb:
+        raise HTTPException(status_code=503, detail={
+            "code": "STORAGE_FULL",
+            "message": "Server storage is temporarily full. Please try again in a few minutes.",
+        })
+
+
 async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_size: int = 1024 * 1024) -> dict:
     """Stream an UploadFile to disk in chunks so a single request never holds the
     whole file (up to 500MB) in RAM — this is what lets many people upload at the
@@ -148,6 +172,8 @@ async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_
     total = 0
     try:
         with open(file_path, "wb") as f:
+            since_check = 0
+            hard_floor = float(os.environ.get("DISK_HARD_FLOOR_GB", "0.4"))
             while True:
                 chunk = await file.read(chunk_size)
                 if not chunk:
@@ -156,6 +182,16 @@ async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_
                 if max_bytes and total > max_bytes:
                     raise HTTPException(status_code=400, detail="File too large. Max 500MB")
                 f.write(chunk)
+                # Re-check disk every ~50MB so concurrent uploads can't silently
+                # fill the volume mid-write. Aborting unlinks the partial (below).
+                since_check += len(chunk)
+                if since_check >= 50 * 1024 * 1024:
+                    since_check = 0
+                    if _free_disk_gb() < hard_floor:
+                        raise HTTPException(status_code=507, detail={
+                            "code": "STORAGE_FULL",
+                            "message": "Server storage filled up during upload. Please try again shortly.",
+                        })
     except HTTPException:
         try:
             file_path.unlink()
@@ -2841,6 +2877,7 @@ async def split_segment(project_id: str, req: SplitRequest, authorization: str =
 async def upload_file(project_id: str, file: UploadFile = File(...), authorization: str = Header(None)):
     user = await get_current_user(authorization)
     await _ensure_live_gpu(user)  # gate: require the user's own live Colab GPU
+    _assert_disk_space()  # burst protection: reject early if disk is low
     project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")

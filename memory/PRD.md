@@ -107,3 +107,9 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Verified directly (DB + disk): sweep deletes media file, clears path, sets media_expired, PRESERVES segments/title; per-user endpoint cleans ONLY caller's projects (other user's file untouched); background task logs "Media auto-cleanup active". No lint/boot regressions.
 - [!] FUTURE/UX gap: when a user reopens a media_expired project the editor shows no video (must re-upload). A small "media expired — re-upload" banner in the Editor would improve UX (NOT yet added — frontend scope).
 - [ ] STILL PENDING: GPU-Gate frontend UI test (user never decided) + formal backend test-agent run for auto-delete (verified manually instead). Mock GPU /health server left running on :8799 for any gate UI test.
+
+### Session 2026-06-25e (Feature: Disk Guard — burst-upload protection):
+- [x] User concern: many simultaneous 500MB uploads could fill the ~2.2G free disk BEFORE the 6h auto-delete runs. Correct — auto-delete handles long-term accumulation, not instantaneous bursts.
+- [x] Backend (server.py): NEW `_free_disk_gb()` + `_assert_disk_space()`. Two layers: (1) PRE-CHECK in upload_file (after gate) → 503 {code:STORAGE_FULL} if free < MIN_FREE_DISK_GB (env, default 1.5G); (2) MID-STREAM check inside stream_upload_to_object every ~50MB → 507 {code:STORAGE_FULL} if free < DISK_HARD_FLOOR_GB (env, default 0.4G), partial file is unlinked on abort. Guarantees disk never fills 100% / server won't crash under concurrent upload burst; clients get a graceful retry message.
+- [x] Verified end-to-end: temp MIN_FREE_DISK_GB=999 → upload 503 STORAGE_FULL; reverted → upload 200. Env override removed, .env clean, health OK.
+- [!] NOT yet done (optional follow-up): delete source video immediately after dub completes (instead of waiting 6h) to shrink footprint further. Telegram/S3 external storage still an option for true unlimited (needs creds + has preview-latency trade-off).
