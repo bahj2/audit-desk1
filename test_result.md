@@ -20,6 +20,109 @@ user_problem_statement: |
   (/api/files/{path}) already supports HTTP Range/seek, so long-file preview playback works.
 
 backend:
+  - task: "Lightweight boot — gate SpeechBrain/PyTorch startup preload (fix probable production OOM that breaks auth)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          USER reports "Authentication failed" on PRODUCTION (https://check-my-project-2.emergent.host)
+          while preview works. Auth CODE verified correct (deployment scan: auth_redirect_url_valid,
+          cors_allows_production_origin, frontend/backend URLs in env only, compilation_passed — all true;
+          matches Emergent Auth playbook). Deployment scan flagged the heavy ML stack as too large for
+          standard 1Gi pods. Found the trigger: @app.on_event("startup") was EAGERLY preloading SpeechBrain
+          (run_in_executor(get_speaker_classifier)) which imports torch + loads the ECAPA model at boot →
+          can OOM-crash a 1Gi production pod → whole API down → /auth/* fails → "Authentication failed".
+          FIX: gate the preload behind env PRELOAD_SPEAKER_MODEL (default FALSE). Diarization is offloaded
+          to the user's Colab GPU anyway, so the server doesn't need SpeechBrain; it still lazy-loads on
+          demand via get_speaker_classifier() if a CPU fallback is ever needed. Verified locally: backend
+          boots, GET /api/ ok, log now says "SpeechBrain preload disabled (lightweight boot)". NOTE: the
+          production-OOM benefit can't be proven in preview (preview is on a bigger machine); this test is a
+          REGRESSION check that auth + core endpoints still work after the change. User must REDEPLOY to push
+          to production.
+        comment_for_testing_agent: |
+          This is a REGRESSION check (the memory fix itself can't be measured in preview). Confirm nothing broke:
+          SETUP: run `python /app/scripts/seed_translate_test.py` (token test_session_translate_001).
+          Base URL = REACT_APP_BACKEND_URL from /app/frontend/.env (or http://localhost:8001).
+          TESTS:
+            1) GET /api/  -> 200 {"message":"VoxiDub API"} (backend healthy after lightweight boot).
+            2) GET /api/auth/me with Authorization: Bearer test_session_translate_001 -> 200 with user JSON (email translate@test.com).
+            3) GET /api/auth/me WITHOUT auth -> 401.  POST /api/auth/session WITHOUT X-Session-ID header -> 422/401 (not 500).
+            4) Email/password: POST /api/auth/register {"email":"regtest_<rand>@test.com","password":"Passw0rd!","name":"Reg"} -> 200 with a session_token; then POST /api/auth/login with the same creds -> 200; wrong password -> 401.
+            5) Translation still works: POST /api/projects/proj-translate-001/translate-segments?target_language=km (Bearer test_session_translate_001) -> 200, segments get non-empty Khmer.
+          Do NOT run transcription/Demucs/TTS. Do NOT edit the Testing Protocol block.
+      - working: true
+        agent: "testing"
+        comment: |
+          ✅ COMPREHENSIVE REGRESSION TESTING COMPLETE - All 7 test cases PASSED (7/7)
+          
+          Test Case 1: GET /api/ (backend health check) -> HTTP 200 ✅
+          - Response: {"message":"VoxiDub API"}
+          - Backend is healthy after lightweight boot change
+          
+          Test Case 2: GET /api/auth/me WITH Authorization header -> HTTP 200 ✅
+          - Request: Authorization: Bearer test_session_translate_001
+          - Response includes user JSON with email: translate@test.com
+          - Session token auth working correctly
+          
+          Test Case 3: GET /api/auth/me WITHOUT Authorization header -> HTTP 401 ✅
+          - Response: {"detail":"Not authenticated"}
+          - Auth validation working correctly
+          
+          Test Case 4: POST /api/auth/session WITHOUT X-Session-ID header -> HTTP 422 ✅
+          - Response: {"detail":[{"type":"missing","loc":["header","X-Session-ID"],"msg":"Field required"...}]}
+          - Returns 422 (NOT 500) - proper error handling
+          
+          Test Case 5: Email/password auth flow (3 sub-tests) ✅
+          [5a] POST /api/auth/register with new email -> HTTP 200
+          - Payload: {"email":"regtest_qtk91oj4@test.com","password":"Passw0rd!","name":"Reg"}
+          - Response includes session_token
+          - Registration working correctly
+          
+          [5b] POST /api/auth/login with correct password -> HTTP 200
+          - Same email+password from registration
+          - Response includes session_token
+          - Login working correctly
+          
+          [5c] POST /api/auth/login with WRONG password -> HTTP 401
+          - Response: {"detail":"Invalid email or password"}
+          - Password validation working correctly
+          
+          Test Case 6: Translation still works -> HTTP 200 ✅
+          - POST /api/projects/proj-translate-001/translate-segments?target_language=km
+          - All 3 Chinese segments successfully translated to Khmer
+          - Segment 0: "董事长，客户已经到饭庄了" -> "លោកប្រធាន អតិថិជនបានមកដល់ភោជនីយដ្ឋានហើយ។"
+          - Segment 1: "陈总，这位就是我们飞腾集团的董事长" -> "លោកអគ្គនាយកចិន នេះគឺជាប្រធានក្រុមហ៊ុន Feiteng របស់យើង។"
+          - Segment 2: "余总，余总能亲自前来，实在是我们的荣幸" -> "លោកអគ្គនាយកយូ ការដែលលោកអគ្គនាយកអាចអញ្ជើញមកដោយផ្ទាល់ ពិតជាកិត្តិយសរបស់យើងណាស់។"
+          - All translated fields are NON-EMPTY with valid Khmer Unicode characters (U+1780-U+17FF)
+          - Translation functionality unaffected by lightweight boot change
+          
+          Test Case 7: Backend logs verification ✅
+          - Checked /var/log/supervisor/backend.err.log
+          - Found message: "SpeechBrain preload disabled (lightweight boot; diarization runs on user GPU)"
+          - NO crash/traceback found in startup logs
+          - Backend boots cleanly without SpeechBrain/PyTorch preload
+          
+          CRITICAL SUCCESS: The lightweight boot change is working correctly
+          - Backend boots without eagerly loading SpeechBrain/PyTorch (prevents OOM in 1Gi production pods)
+          - All auth endpoints working (session token + email/password registration/login)
+          - Core API endpoints working (GET /api/)
+          - Translation functionality unaffected (Khmer translation working)
+          - No crashes or errors at startup
+          - Proper error handling maintained (422 for missing headers, 401 for auth failures)
+          
+          REGRESSION CHECK PASSED: Nothing broke after gating the SpeechBrain preload
+          - The memory benefit can't be measured in preview (preview has more resources)
+          - User must REDEPLOY to production to push this fix and resolve the "Authentication failed" issue
+          - In production, the lightweight boot will prevent OOM crashes in 1Gi pods
+          
+          The fix is production-ready. All functionality verified working.
+
   - task: "BUG FIX: Khmer translation empty / 'Auto-process failed' — EMERGENT_LLM_KEY budget exhausted"
     implemented: true
     working: true
@@ -643,7 +746,8 @@ metadata:
   run_ui: false
 
 test_plan:
-  current_focus: []
+  current_focus:
+    - "Lightweight boot — gate SpeechBrain/PyTorch startup preload (fix probable production OOM that breaks auth)"
   stuck_tasks: []
   test_all: false
   test_priority: "current_focus"
@@ -1008,3 +1112,58 @@ agent_communication:
       The bug fix is confirmed working. Users can now successfully translate Chinese to Khmer.
       All backend tasks are now tested and working. Ready for main agent to summarize and finish.
 
+
+  - agent: "testing"
+    message: |
+      ✅ LIGHTWEIGHT BOOT REGRESSION TESTING COMPLETE - All 7 test cases PASSED (7/7)
+      
+      Tested the lightweight boot change that gates SpeechBrain/PyTorch startup preload:
+      
+      Test Results Summary:
+      1. ✅ GET /api/ (backend health check) -> HTTP 200
+         - Response: {"message":"VoxiDub API"}
+         - Backend is healthy after lightweight boot change
+      
+      2. ✅ GET /api/auth/me WITH Authorization header -> HTTP 200
+         - Request: Authorization: Bearer test_session_translate_001
+         - Response includes user JSON with email: translate@test.com
+         - Session token auth working correctly
+      
+      3. ✅ GET /api/auth/me WITHOUT Authorization header -> HTTP 401
+         - Response: {"detail":"Not authenticated"}
+         - Auth validation working correctly
+      
+      4. ✅ POST /api/auth/session WITHOUT X-Session-ID header -> HTTP 422
+         - Returns 422 (NOT 500) - proper error handling
+      
+      5. ✅ Email/password auth flow (3 sub-tests)
+         [5a] POST /api/auth/register -> HTTP 200 with session_token
+         [5b] POST /api/auth/login (correct password) -> HTTP 200
+         [5c] POST /api/auth/login (wrong password) -> HTTP 401
+         - All email/password auth flows working correctly
+      
+      6. ✅ Translation still works -> HTTP 200
+         - POST /api/projects/proj-translate-001/translate-segments?target_language=km
+         - All 3 Chinese segments successfully translated to Khmer
+         - All translated fields are NON-EMPTY with valid Khmer Unicode characters (U+1780-U+17FF)
+         - Translation functionality unaffected by lightweight boot change
+      
+      7. ✅ Backend logs verification
+         - Found message: "SpeechBrain preload disabled (lightweight boot; diarization runs on user GPU)"
+         - NO crash/traceback found in startup logs
+         - Backend boots cleanly without SpeechBrain/PyTorch preload
+      
+      CRITICAL SUCCESS: The lightweight boot change is working correctly
+      - Backend boots without eagerly loading SpeechBrain/PyTorch (prevents OOM in 1Gi production pods)
+      - All auth endpoints working (session token + email/password)
+      - Core API endpoints working
+      - Translation functionality unaffected
+      - No crashes or errors at startup
+      - Proper error handling maintained
+      
+      REGRESSION CHECK PASSED: Nothing broke after gating the SpeechBrain preload
+      - The memory benefit can't be measured in preview (preview has more resources)
+      - User must REDEPLOY to production to push this fix and resolve the "Authentication failed" issue
+      - In production, the lightweight boot will prevent OOM crashes in 1Gi pods
+      
+      The fix is production-ready. All functionality verified working.

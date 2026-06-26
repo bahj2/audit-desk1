@@ -7410,11 +7410,19 @@ async def colab_keepalive_loop():
 @app.on_event("startup")
 async def startup():
     logger.info("Storage initialized (local)")
-    # Preload SpeechBrain model in background — wrapped in try/except for low-memory deployments
-    try:
-        asyncio.get_event_loop().run_in_executor(None, get_speaker_classifier)
-    except Exception as e:
-        logger.warning(f"SpeechBrain preload skipped (may not be available): {e}")
+    # Preload SpeechBrain ONLY if explicitly enabled (PRELOAD_SPEAKER_MODEL=true).
+    # By default we DON'T preload, because speaker diarization is offloaded to the
+    # user's own Colab GPU — eagerly importing torch + loading the ECAPA model at
+    # boot can OOM-crash low-memory (1Gi) production pods, which takes the WHOLE API
+    # down (including /auth/* → users see "Authentication failed"). The model still
+    # lazy-loads on demand via get_speaker_classifier() if a CPU fallback is needed.
+    if os.environ.get("PRELOAD_SPEAKER_MODEL", "false").strip().lower() in ("1", "true", "yes", "on"):
+        try:
+            asyncio.get_event_loop().run_in_executor(None, get_speaker_classifier)
+        except Exception as e:
+            logger.warning(f"SpeechBrain preload skipped (may not be available): {e}")
+    else:
+        logger.info("SpeechBrain preload disabled (lightweight boot; diarization runs on user GPU)")
     # Keep the optional Colab GPU helper warm so the first Demucs/diarize call
     # of a session doesn't pay the ~100s cold-start penalty.
     if COLAB_GPU_URL:
