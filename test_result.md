@@ -20,7 +20,80 @@ user_problem_statement: |
   (/api/files/{path}) already supports HTTP Range/seek, so long-file preview playback works.
 
 backend:
-  - task: "Google Cloud Storage (GCS) offload for uploaded media — unlimited storage, disk no longer the limit"
+  - task: "BUG FIX: Khmer translation empty / 'Auto-process failed' — EMERGENT_LLM_KEY budget exhausted"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py, /app/backend/.env"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          USER BUG: processing a Chinese video, transcription + speaker detect worked but the
+          KHMER (TRANSLATED) column stayed EMPTY and a red "Auto-process failed" toast showed.
+          ROOT CAUSE (from backend logs): the LLM key budget was exhausted —
+          "litellm.BadRequestError: Budget has been exceeded! Current cost: 1.001, Max budget: 1.0".
+          Both translate-segments (Gemini 3.1 Pro) and auto-process role detection (Claude) 500'd.
+          FIX: user supplied a fresh EMERGENT_LLM_KEY with budget; updated /app/backend/.env and
+          restarted backend. Sanity-checked directly: LlmChat Gemini translate of a Chinese line now
+          returns valid Khmer (no budget error). NOT a code bug — credential/budget.
+        comment_for_testing_agent: |
+          SETUP: run `python /app/scripts/seed_translate_test.py` (idempotent).
+          Token Bearer test_session_translate_001 ; project proj-translate-001 (3 Chinese segments,
+          status=transcribed, detected_language=zh). Base URL = REACT_APP_BACKEND_URL from
+          /app/frontend/.env (or http://localhost:8001).
+          TESTS:
+            1) POST /api/projects/proj-translate-001/translate-segments?target_language=km
+               (Bearer test_session_translate_001, empty body) -> HTTP 200 (NOT 500). Response
+               project.segments must each have a NON-EMPTY "translated" field containing Khmer
+               characters (Unicode range U+1780..U+17FF). status becomes "translated".
+            2) POST /api/translate with body {"chinese_text":"董事长，客户已经到饭庄了","target_language":"km"}
+               (Bearer test_session_translate_001) -> HTTP 200 with a non-empty Khmer translation.
+            3) Auth: POST /api/translate WITHOUT auth -> 401.
+          Confirm NO "Budget has been exceeded" error appears in the responses or backend logs during these calls.
+          Do NOT run the heavy transcription/Demucs/TTS pipeline.
+      - working: true
+        agent: "testing"
+        comment: |
+          ✅ COMPREHENSIVE TESTING COMPLETE - All 4 test cases PASSED (4/4)
+          
+          Test Case 1: POST /api/projects/proj-translate-001/translate-segments?target_language=km -> HTTP 200 ✅
+          - All 3 segments successfully translated to Khmer
+          - Segment 0: "董事长，客户已经到饭庄了" -> "លោកប្រធាន អតិថិជនបានមកដល់ភោជនីយដ្ឋានហើយ។"
+          - Segment 1: "陈总，这位就是我们飞腾集团的董事长" -> "លោកប្រធាន ឆិន នេះគឺជាប្រធានក្រុមប្រឹក្សាភិបាលនៃសម្ព័ន្ធក្រុមហ៊ុន ហ្វីថឹង របស់យើង។"
+          - Segment 2: "余总，余总能亲自前来，实在是我们的荣幸" -> "លោកប្រធាន យូ ការដែលលោកប្រធាន យូ អាចអញ្ជើញមកដោយផ្ទាល់ ពិតជាកិត្តិយសរបស់យើងខ្ញុំណាស់។"
+          - All translated fields are NON-EMPTY and contain valid Khmer Unicode characters (U+1780 to U+17FF)
+          - Project status correctly updated to "translated"
+          - NO "Budget has been exceeded" errors in response
+          
+          Test Case 2: POST /api/translate (quick translate) -> HTTP 200 ✅
+          - Request: {"chinese_text":"董事长，客户已经到饭庄了","target_language":"km"}
+          - Response: {"original":"董事长，客户已经到饭庄了","translated":"លោកប្រធាន អតិថិជនបានមកដល់ភោជនីយដ្ឋានហើយ។"}
+          - Translation is non-empty and contains valid Khmer characters
+          - NO "Budget has been exceeded" errors in response
+          
+          Test Case 3: POST /api/translate WITHOUT auth -> HTTP 401 ✅
+          - Response: {"detail":"Not authenticated"}
+          - Auth validation working correctly
+          
+          Test Case 4: Backend logs check ✅
+          - Checked /var/log/supervisor/backend.err.log for recent budget errors
+          - NO "Budget has been exceeded" errors found in logs from the test period
+          - Old budget errors (from 02:43:04 and 02:44:15, before key update) are present but ignored
+          - Current test ran at 02:53:10+ with NO budget errors
+          
+          CRITICAL SUCCESS: The Khmer translation bug is FIXED
+          - The new EMERGENT_LLM_KEY (sk-emergent-27776Fd7d55A996D2E) has sufficient budget
+          - Both translate-segments and quick translate endpoints working correctly
+          - All translations return valid Khmer text (Unicode U+1780-U+17FF verified)
+          - No budget errors during testing
+          - The "Auto-process failed" issue is resolved
+          
+          The bug fix is confirmed working. Users can now successfully translate Chinese to Khmer.
+
+
     implemented: true
     working: true
     file: "/app/backend/server.py, /app/backend/gcs_storage.py"
@@ -570,8 +643,7 @@ metadata:
   run_ui: false
 
 test_plan:
-  current_focus:
-    - "Google Cloud Storage (GCS) offload for uploaded media — unlimited storage, disk no longer the limit"
+  current_focus: []
   stuck_tasks: []
   test_all: false
   test_priority: "current_focus"
@@ -898,5 +970,41 @@ agent_communication:
       This solves the disk space limitation problem — the small local disk (~2GB) is no longer the storage limit.
       
       The Google Cloud Storage (GCS) media offload feature is fully functional and production-ready.
+      All backend tasks are now tested and working. Ready for main agent to summarize and finish.
+
+  - agent: "testing"
+    message: |
+      ✅ KHMER TRANSLATION BUG FIX TESTING COMPLETE - All 4 test cases PASSED (4/4)
+      
+      Tested the Khmer translation bug fix after updating EMERGENT_LLM_KEY:
+      
+      Test Results Summary:
+      1. ✅ POST /api/projects/proj-translate-001/translate-segments?target_language=km -> HTTP 200
+         - All 3 Chinese segments successfully translated to Khmer
+         - All translated fields are NON-EMPTY with valid Khmer Unicode characters (U+1780-U+17FF)
+         - Project status correctly updated to "translated"
+         - NO "Budget has been exceeded" errors
+      
+      2. ✅ POST /api/translate (quick translate) -> HTTP 200
+         - Chinese text "董事长，客户已经到饭庄了" successfully translated to Khmer
+         - Translation is non-empty and contains valid Khmer characters
+         - NO "Budget has been exceeded" errors
+      
+      3. ✅ POST /api/translate WITHOUT auth -> HTTP 401
+         - Auth validation working correctly
+      
+      4. ✅ Backend logs check
+         - NO "Budget has been exceeded" errors found during test period
+         - Old budget errors (before key update) are present but ignored
+         - Current tests ran successfully with NO budget errors
+      
+      CRITICAL SUCCESS: The Khmer translation bug is FIXED
+      - The new EMERGENT_LLM_KEY (sk-emergent-27776Fd7d55A996D2E) has sufficient budget
+      - Both translate-segments and quick translate endpoints working correctly
+      - All translations return valid Khmer text (Unicode verified)
+      - No budget errors during testing
+      - The "Auto-process failed" issue is resolved
+      
+      The bug fix is confirmed working. Users can now successfully translate Chinese to Khmer.
       All backend tasks are now tested and working. Ready for main agent to summarize and finish.
 

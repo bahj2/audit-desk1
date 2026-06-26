@@ -1,369 +1,271 @@
 #!/usr/bin/env python3
 """
-GPU Gate Feature Testing
-Tests the new GPU Gate feature that requires users to have their own live Colab GPU
-before they can create projects or upload media.
+Khmer Translation Bug Fix Testing
+Tests that Khmer translation now works after fixing the EMERGENT_LLM_KEY budget issue.
 """
 import requests
 import json
 import sys
-from pathlib import Path
+import re
 
 # Base URL from frontend/.env
 BASE_URL = "https://check-my-project-2.preview.emergentagent.com/api"
 
-# Test tokens from seed_gpu_gate_test.py
-TOKENS = {
-    "noGPU": "test_session_gpugate_noGPU",
-    "badGPU": "test_session_gpugate_badGPU",
-    "liveGPU": "test_session_gpugate_liveGPU",
-}
-
-# Pre-seeded project IDs
-PROJECTS = {
-    "noGPU": "proj-gpugate-nogpu",
-    "badGPU": "proj-gpugate-bad",
-    "liveGPU": "proj-gpugate-live",
-}
+# Test token from seed_translate_test.py
+TOKEN = "test_session_translate_001"
+PROJECT_ID = "proj-translate-001"
 
 def headers(token):
     """Return headers with Bearer token"""
     return {"Authorization": f"Bearer {token}"}
 
-def test_gpu_status():
-    """Test 1: GET /api/user/gpu-status for each token"""
-    print("\n" + "="*80)
-    print("TEST 1: GET /api/user/gpu-status")
-    print("="*80)
-    
-    results = []
-    
-    # Test noGPU user
-    print("\n[1a] Testing noGPU user (no GPU configured)...")
-    resp = requests.get(f"{BASE_URL}/user/gpu-status", headers=headers(TOKENS["noGPU"]))
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 200:
-        data = resp.json()
-        if data.get("url_set") == False and data.get("connected") == False:
-            print("✅ PASS: noGPU user returns url_set=false, connected=false")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected url_set=false, connected=false, got {data}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
-        results.append(False)
-    
-    # Test badGPU user
-    print("\n[1b] Testing badGPU user (offline GPU URL)...")
-    resp = requests.get(f"{BASE_URL}/user/gpu-status", headers=headers(TOKENS["badGPU"]))
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 200:
-        data = resp.json()
-        if data.get("connected") == False:
-            print("✅ PASS: badGPU user returns connected=false")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected connected=false, got {data}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
-        results.append(False)
-    
-    # Test liveGPU user
-    print("\n[1c] Testing liveGPU user (mock live GPU)...")
-    resp = requests.get(f"{BASE_URL}/user/gpu-status", headers=headers(TOKENS["liveGPU"]))
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 200:
-        data = resp.json()
-        if data.get("connected") == True and data.get("gpu") == "Mock Tesla T4":
-            print("✅ PASS: liveGPU user returns connected=true, gpu='Mock Tesla T4'")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected connected=true, gpu='Mock Tesla T4', got {data}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
-        results.append(False)
-    
-    return all(results)
-
-def test_create_project():
-    """Test 2: POST /api/projects with {"title":"t"} for each token"""
-    print("\n" + "="*80)
-    print("TEST 2: POST /api/projects (create project gate)")
-    print("="*80)
-    
-    results = []
-    
-    # Test noGPU user - should get 403 GPU_NOT_CONNECTED
-    print("\n[2a] Testing noGPU user (should get 403 GPU_NOT_CONNECTED)...")
-    resp = requests.post(
-        f"{BASE_URL}/projects",
-        headers=headers(TOKENS["noGPU"]),
-        json={"title": "Test Project NoGPU"}
-    )
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 403:
-        data = resp.json()
-        detail = data.get("detail", {})
-        if detail.get("code") == "GPU_NOT_CONNECTED":
-            print("✅ PASS: noGPU user gets 403 with code=GPU_NOT_CONNECTED")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected code=GPU_NOT_CONNECTED, got {detail}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 403, got {resp.status_code}")
-        results.append(False)
-    
-    # Test badGPU user - should get 403 GPU_OFFLINE
-    print("\n[2b] Testing badGPU user (should get 403 GPU_OFFLINE)...")
-    resp = requests.post(
-        f"{BASE_URL}/projects",
-        headers=headers(TOKENS["badGPU"]),
-        json={"title": "Test Project BadGPU"}
-    )
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 403:
-        data = resp.json()
-        detail = data.get("detail", {})
-        if detail.get("code") == "GPU_OFFLINE":
-            print("✅ PASS: badGPU user gets 403 with code=GPU_OFFLINE")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected code=GPU_OFFLINE, got {detail}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 403, got {resp.status_code}")
-        results.append(False)
-    
-    # Test liveGPU user - should get 200 (project created)
-    print("\n[2c] Testing liveGPU user (should get 200, project created)...")
-    resp = requests.post(
-        f"{BASE_URL}/projects",
-        headers=headers(TOKENS["liveGPU"]),
-        json={"title": "Test Project LiveGPU"}
-    )
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 200:
-        data = resp.json()
-        if "project_id" in data:
-            print("✅ PASS: liveGPU user successfully created project")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected project_id in response, got {data}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
-        results.append(False)
-    
-    return all(results)
-
-def test_upload_gate():
-    """Test 3: POST /api/projects/{id}/upload on pre-seeded projects"""
-    print("\n" + "="*80)
-    print("TEST 3: POST /api/projects/{id}/upload (upload gate)")
-    print("="*80)
-    
-    # First, generate a tiny test video
-    print("\n[Setup] Generating test video file...")
-    import subprocess
-    video_path = "/tmp/clip_5s.mp4"
-    cmd = [
-        "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15",
-        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "5",
-        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-shortest", video_path
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        print(f"❌ FAIL: Could not generate test video: {result.stderr}")
+def is_khmer_text(text):
+    """Check if text contains Khmer Unicode characters (U+1780 to U+17FF)"""
+    if not text:
         return False
-    print(f"✅ Generated test video: {video_path}")
-    
-    results = []
-    
-    # Test noGPU user - should get 403 GPU_NOT_CONNECTED
-    print("\n[3a] Testing noGPU user upload (should get 403 GPU_NOT_CONNECTED)...")
-    with open(video_path, "rb") as f:
-        resp = requests.post(
-            f"{BASE_URL}/projects/{PROJECTS['noGPU']}/upload",
-            headers=headers(TOKENS["noGPU"]),
-            files={"file": ("test.mp4", f, "video/mp4")}
-        )
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 403:
-        data = resp.json()
-        detail = data.get("detail", {})
-        if detail.get("code") == "GPU_NOT_CONNECTED":
-            print("✅ PASS: noGPU user upload gets 403 with code=GPU_NOT_CONNECTED")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected code=GPU_NOT_CONNECTED, got {detail}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 403, got {resp.status_code}")
-        results.append(False)
-    
-    # Test badGPU user - should get 403 GPU_OFFLINE
-    print("\n[3b] Testing badGPU user upload (should get 403 GPU_OFFLINE)...")
-    with open(video_path, "rb") as f:
-        resp = requests.post(
-            f"{BASE_URL}/projects/{PROJECTS['badGPU']}/upload",
-            headers=headers(TOKENS["badGPU"]),
-            files={"file": ("test.mp4", f, "video/mp4")}
-        )
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 403:
-        data = resp.json()
-        detail = data.get("detail", {})
-        if detail.get("code") == "GPU_OFFLINE":
-            print("✅ PASS: badGPU user upload gets 403 with code=GPU_OFFLINE")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected code=GPU_OFFLINE, got {detail}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 403, got {resp.status_code}")
-        results.append(False)
-    
-    # Test liveGPU user - should get 200 (file accepted)
-    print("\n[3c] Testing liveGPU user upload (should get 200, file accepted)...")
-    with open(video_path, "rb") as f:
-        resp = requests.post(
-            f"{BASE_URL}/projects/{PROJECTS['liveGPU']}/upload",
-            headers=headers(TOKENS["liveGPU"]),
-            files={"file": ("test.mp4", f, "video/mp4")}
-        )
-    print(f"Status: {resp.status_code}")
-    print(f"Response: {json.dumps(resp.json(), indent=2)}")
-    
-    if resp.status_code == 200:
-        data = resp.json()
-        if "original_file_path" in data:
-            print("✅ PASS: liveGPU user upload successful")
-            results.append(True)
-        else:
-            print(f"❌ FAIL: Expected original_file_path in response, got {data}")
-            results.append(False)
-    else:
-        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
-        results.append(False)
-    
-    return all(results)
+    # Khmer Unicode range: U+1780 to U+17FF
+    khmer_pattern = re.compile(r'[\u1780-\u17FF]')
+    return bool(khmer_pattern.search(text))
 
-def test_regression():
-    """Test 4: Regression tests - non-gated endpoints should still work"""
+def test_translate_segments():
+    """
+    Test 1: POST /api/projects/proj-translate-001/translate-segments?target_language=km
+    Expected: HTTP 200, segments have non-empty "translated" field with Khmer characters
+    """
     print("\n" + "="*80)
-    print("TEST 4: Regression tests (non-gated endpoints)")
+    print("TEST 1: POST /api/projects/{id}/translate-segments?target_language=km")
     print("="*80)
     
-    results = []
+    print(f"\nCalling: POST {BASE_URL}/projects/{PROJECT_ID}/translate-segments?target_language=km")
+    print(f"Headers: Authorization: Bearer {TOKEN}")
+    print("Body: (empty)")
     
-    # Test GET /api/projects with noGPU user - should work (200)
-    print("\n[4a] Testing GET /api/projects with noGPU user (should get 200)...")
-    resp = requests.get(f"{BASE_URL}/projects", headers=headers(TOKENS["noGPU"]))
-    print(f"Status: {resp.status_code}")
-    if resp.status_code == 200:
-        print("✅ PASS: GET /api/projects works for noGPU user")
-        results.append(True)
+    resp = requests.post(
+        f"{BASE_URL}/projects/{PROJECT_ID}/translate-segments?target_language=km",
+        headers=headers(TOKEN),
+        json={}
+    )
+    
+    print(f"\nStatus: {resp.status_code}")
+    
+    if resp.status_code != 200:
+        print(f"❌ FAIL: Expected HTTP 200, got {resp.status_code}")
+        print(f"Response: {resp.text}")
+        return False
+    
+    data = resp.json()
+    print(f"Response keys: {list(data.keys())}")
+    
+    # The API returns the project data directly (not wrapped in "project" key)
+    project = data
+    segments = project.get("segments", [])
+    
+    if not segments:
+        print(f"❌ FAIL: No segments in response")
+        return False
+    
+    print(f"\nTotal segments: {len(segments)}")
+    
+    # Check each segment for non-empty Khmer translation
+    all_valid = True
+    for i, seg in enumerate(segments):
+        original = seg.get("original", "")
+        translated = seg.get("translated", "")
+        
+        print(f"\nSegment {i}:")
+        print(f"  Original: {original}")
+        print(f"  Translated: {translated}")
+        
+        if not translated:
+            print(f"  ❌ FAIL: Segment {i} has EMPTY translated field")
+            all_valid = False
+        elif not is_khmer_text(translated):
+            print(f"  ❌ FAIL: Segment {i} translated field does NOT contain Khmer characters")
+            all_valid = False
+        else:
+            print(f"  ✅ PASS: Segment {i} has non-empty Khmer translation")
+    
+    # Check project status
+    status = project.get("status", "")
+    print(f"\nProject status: {status}")
+    if status != "translated":
+        print(f"❌ FAIL: Expected status='translated', got '{status}'")
+        all_valid = False
     else:
-        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
-        results.append(False)
+        print(f"✅ PASS: Project status is 'translated'")
     
-    # Test GET /api/auth/me with noGPU user - should work (200)
-    print("\n[4b] Testing GET /api/auth/me with noGPU user (should get 200)...")
-    resp = requests.get(f"{BASE_URL}/auth/me", headers=headers(TOKENS["noGPU"]))
-    print(f"Status: {resp.status_code}")
-    if resp.status_code == 200:
-        print("✅ PASS: GET /api/auth/me works for noGPU user")
-        results.append(True)
+    if all_valid:
+        print("\n✅ TEST 1 PASSED: All segments have non-empty Khmer translations")
+        return True
     else:
-        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
-        results.append(False)
+        print("\n❌ TEST 1 FAILED: Some segments missing or invalid Khmer translations")
+        return False
+
+def test_quick_translate():
+    """
+    Test 2: POST /api/translate with Chinese text
+    Expected: HTTP 200 with non-empty Khmer translation
+    """
+    print("\n" + "="*80)
+    print("TEST 2: POST /api/translate (quick translate)")
+    print("="*80)
     
-    # Test GET /api/user/colab-settings with noGPU user - should work (200)
-    print("\n[4c] Testing GET /api/user/colab-settings with noGPU user (should get 200)...")
-    resp = requests.get(f"{BASE_URL}/user/colab-settings", headers=headers(TOKENS["noGPU"]))
-    print(f"Status: {resp.status_code}")
-    if resp.status_code == 200:
-        print("✅ PASS: GET /api/user/colab-settings works for noGPU user")
-        results.append(True)
+    chinese_text = "董事长，客户已经到饭庄了"
+    payload = {
+        "chinese_text": chinese_text,
+        "target_language": "km"
+    }
+    
+    print(f"\nCalling: POST {BASE_URL}/translate")
+    print(f"Headers: Authorization: Bearer {TOKEN}")
+    print(f"Body: {json.dumps(payload, ensure_ascii=False)}")
+    
+    resp = requests.post(
+        f"{BASE_URL}/translate",
+        headers=headers(TOKEN),
+        json=payload
+    )
+    
+    print(f"\nStatus: {resp.status_code}")
+    
+    if resp.status_code != 200:
+        print(f"❌ FAIL: Expected HTTP 200, got {resp.status_code}")
+        print(f"Response: {resp.text}")
+        return False
+    
+    data = resp.json()
+    print(f"Response: {json.dumps(data, indent=2, ensure_ascii=False)}")
+    
+    translated = data.get("translated", "")
+    
+    if not translated:
+        print(f"❌ FAIL: Response has EMPTY 'translated' field")
+        return False
+    
+    if not is_khmer_text(translated):
+        print(f"❌ FAIL: Translated text does NOT contain Khmer characters")
+        return False
+    
+    print(f"\n✅ TEST 2 PASSED: Quick translate returned non-empty Khmer translation")
+    return True
+
+def test_translate_no_auth():
+    """
+    Test 3: POST /api/translate WITHOUT Authorization header
+    Expected: HTTP 401
+    """
+    print("\n" + "="*80)
+    print("TEST 3: POST /api/translate WITHOUT auth")
+    print("="*80)
+    
+    payload = {
+        "chinese_text": "测试",
+        "target_language": "km"
+    }
+    
+    print(f"\nCalling: POST {BASE_URL}/translate")
+    print(f"Headers: (no Authorization)")
+    print(f"Body: {json.dumps(payload, ensure_ascii=False)}")
+    
+    resp = requests.post(
+        f"{BASE_URL}/translate",
+        json=payload
+    )
+    
+    print(f"\nStatus: {resp.status_code}")
+    print(f"Response: {resp.text}")
+    
+    if resp.status_code != 401:
+        print(f"❌ FAIL: Expected HTTP 401, got {resp.status_code}")
+        return False
+    
+    print(f"\n✅ TEST 3 PASSED: No auth returns 401")
+    return True
+
+def check_backend_logs():
+    """
+    Check backend logs for RECENT "Budget has been exceeded" errors
+    (only check logs from the last 2 minutes to avoid old errors)
+    """
+    print("\n" + "="*80)
+    print("CHECKING BACKEND LOGS FOR RECENT BUDGET ERRORS")
+    print("="*80)
+    
+    import subprocess
+    from datetime import datetime, timedelta
+    
+    # Check backend error logs
+    print("\nChecking /var/log/supervisor/backend.err.log for recent budget errors...")
+    result = subprocess.run(
+        ["tail", "-n", "200", "/var/log/supervisor/backend.err.log"],
+        capture_output=True,
+        text=True
+    )
+    
+    if result.returncode == 0:
+        log_content = result.stdout
+        
+        # Look for budget errors in the last 2 minutes
+        recent_budget_errors = []
+        now = datetime.utcnow()
+        cutoff_time = now - timedelta(minutes=2)
+        
+        for line in log_content.split("\n"):
+            if "Budget has been exceeded" in line:
+                # Try to extract timestamp from log line (format: 2026-06-26 02:43:04,645)
+                try:
+                    timestamp_str = line.split(" - ")[0]
+                    log_time = datetime.strptime(timestamp_str, "%Y-%m-%d %H:%M:%S,%f")
+                    if log_time > cutoff_time:
+                        recent_budget_errors.append(line)
+                except:
+                    # If we can't parse timestamp, include it to be safe
+                    recent_budget_errors.append(line)
+        
+        if recent_budget_errors:
+            print("❌ FAIL: Found RECENT 'Budget has been exceeded' errors in backend logs!")
+            print("\nRecent error lines:")
+            for line in recent_budget_errors:
+                print(f"  {line}")
+            return False
+        else:
+            print("✅ PASS: No RECENT 'Budget has been exceeded' errors found")
+            print("   (Old budget errors from before the key update are ignored)")
+            return True
     else:
-        print(f"❌ FAIL: Expected 200, got {resp.status_code}")
-        results.append(False)
-    
-    # Test GET /api/user/gpu-status without auth - should get 401
-    print("\n[4d] Testing GET /api/user/gpu-status without auth (should get 401)...")
-    resp = requests.get(f"{BASE_URL}/user/gpu-status")
-    print(f"Status: {resp.status_code}")
-    if resp.status_code == 401:
-        print("✅ PASS: GET /api/user/gpu-status without auth returns 401")
-        results.append(True)
-    else:
-        print(f"❌ FAIL: Expected 401, got {resp.status_code}")
-        results.append(False)
-    
-    # Test POST /api/projects without auth - should get 401
-    print("\n[4e] Testing POST /api/projects without auth (should get 401)...")
-    resp = requests.post(f"{BASE_URL}/projects", json={"title": "Test"})
-    print(f"Status: {resp.status_code}")
-    if resp.status_code == 401:
-        print("✅ PASS: POST /api/projects without auth returns 401")
-        results.append(True)
-    else:
-        print(f"❌ FAIL: Expected 401, got {resp.status_code}")
-        results.append(False)
-    
-    return all(results)
+        print(f"⚠️  WARNING: Could not read backend logs: {result.stderr}")
+        return True  # Don't fail the test if we can't read logs
 
 def main():
-    """Run all GPU Gate tests"""
+    """Run all Khmer translation tests"""
     print("\n" + "="*80)
-    print("GPU GATE FEATURE TESTING")
+    print("KHMER TRANSLATION BUG FIX TESTING")
     print("="*80)
     print(f"Base URL: {BASE_URL}")
-    print(f"Test tokens: {list(TOKENS.keys())}")
-    print(f"Pre-seeded projects: {list(PROJECTS.keys())}")
-    
-    all_passed = True
+    print(f"Test token: {TOKEN}")
+    print(f"Test project: {PROJECT_ID}")
     
     # Run all tests
-    test1_passed = test_gpu_status()
-    test2_passed = test_create_project()
-    test3_passed = test_upload_gate()
-    test4_passed = test_regression()
+    test1_passed = test_translate_segments()
+    test2_passed = test_quick_translate()
+    test3_passed = test_translate_no_auth()
+    logs_ok = check_backend_logs()
     
     # Summary
     print("\n" + "="*80)
     print("TEST SUMMARY")
     print("="*80)
-    print(f"Test 1 (GET /api/user/gpu-status): {'✅ PASS' if test1_passed else '❌ FAIL'}")
-    print(f"Test 2 (POST /api/projects gate): {'✅ PASS' if test2_passed else '❌ FAIL'}")
-    print(f"Test 3 (POST /api/projects/{{id}}/upload gate): {'✅ PASS' if test3_passed else '❌ FAIL'}")
-    print(f"Test 4 (Regression tests): {'✅ PASS' if test4_passed else '❌ FAIL'}")
+    print(f"Test 1 (translate-segments): {'✅ PASS' if test1_passed else '❌ FAIL'}")
+    print(f"Test 2 (quick translate): {'✅ PASS' if test2_passed else '❌ FAIL'}")
+    print(f"Test 3 (no auth): {'✅ PASS' if test3_passed else '❌ FAIL'}")
+    print(f"Backend logs check: {'✅ PASS' if logs_ok else '❌ FAIL'}")
     
-    all_passed = test1_passed and test2_passed and test3_passed and test4_passed
+    all_passed = test1_passed and test2_passed and test3_passed and logs_ok
     
     if all_passed:
         print("\n🎉 ALL TESTS PASSED!")
+        print("\nKhmer translation is working correctly with the new EMERGENT_LLM_KEY.")
+        print("No budget errors detected.")
         return 0
     else:
         print("\n❌ SOME TESTS FAILED")
