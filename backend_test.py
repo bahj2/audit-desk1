@@ -307,10 +307,79 @@ def test_translation_still_works():
         print(f"\n❌ TEST 6 FAILED: Some segments missing or invalid Khmer translations")
         return False
 
+def test_gpu_gate_status():
+    """
+    Test 7: GPU Gate - GET /api/user/gpu-status for different users
+    a) liveGPU user -> connected:true (mock GPU on :8799)
+    b) noGPU user -> connected:false or error (NOT a 500)
+    """
+    print("\n" + "="*80)
+    print("TEST 7: GPU Gate - GET /api/user/gpu-status")
+    print("="*80)
+    
+    # Test 7a: liveGPU user (should connect to mock GPU)
+    print("\n--- Test 7a: liveGPU user (should connect) ---")
+    live_token = "test_session_gpugate_liveGPU"
+    
+    print(f"Calling: GET {BASE_URL}/user/gpu-status")
+    print(f"Headers: Authorization: Bearer {live_token}")
+    
+    resp = requests.get(
+        f"{BASE_URL}/user/gpu-status",
+        headers=headers(live_token)
+    )
+    
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {resp.text}")
+    
+    if resp.status_code != 200:
+        print(f"❌ FAIL: Expected HTTP 200, got {resp.status_code}")
+        return False
+    
+    data = resp.json()
+    if not data.get("connected"):
+        print(f"❌ FAIL: Expected connected:true for liveGPU user, got {data}")
+        return False
+    
+    print(f"✅ PASS: liveGPU user connected to GPU: {data.get('gpu', 'N/A')}")
+    
+    # Test 7b: noGPU user (should NOT connect)
+    print("\n--- Test 7b: noGPU user (should NOT connect) ---")
+    no_gpu_token = "test_session_gpugate_noGPU"
+    
+    print(f"Calling: GET {BASE_URL}/user/gpu-status")
+    print(f"Headers: Authorization: Bearer {no_gpu_token}")
+    
+    resp = requests.get(
+        f"{BASE_URL}/user/gpu-status",
+        headers=headers(no_gpu_token)
+    )
+    
+    print(f"Status: {resp.status_code}")
+    print(f"Response: {resp.text}")
+    
+    if resp.status_code == 500:
+        print(f"❌ FAIL: Got HTTP 500 (server error), should handle gracefully")
+        return False
+    
+    if resp.status_code != 200:
+        print(f"❌ FAIL: Expected HTTP 200, got {resp.status_code}")
+        return False
+    
+    data = resp.json()
+    if data.get("connected") == True:
+        print(f"❌ FAIL: Expected connected:false for noGPU user, got {data}")
+        return False
+    
+    print(f"✅ PASS: noGPU user correctly reports not connected")
+    
+    print(f"\n✅ TEST 7 PASSED: GPU Gate status endpoint working correctly")
+    return True
+
 def check_backend_logs():
     """
     Check backend logs for "SpeechBrain preload disabled (lightweight boot...)" message
-    and NO crash/traceback at startup
+    and NO crash/traceback at startup, and that process is stable (not restart loop)
     """
     print("\n" + "="*80)
     print("CHECKING BACKEND LOGS")
@@ -321,7 +390,7 @@ def check_backend_logs():
     # Check backend error logs
     print("\nChecking /var/log/supervisor/backend.err.log...")
     result = subprocess.run(
-        ["tail", "-n", "100", "/var/log/supervisor/backend.err.log"],
+        ["tail", "-n", "150", "/var/log/supervisor/backend.err.log"],
         capture_output=True,
         text=True
     )
@@ -356,16 +425,25 @@ def check_backend_logs():
     else:
         print("✅ PASS: No crash/traceback found in startup logs")
     
+    # Check for restart loop (multiple startup messages)
+    startup_count = log_content.count("SpeechBrain preload disabled")
+    if startup_count > 1:
+        print(f"⚠️  WARNING: Found {startup_count} startup messages (possible restart loop)")
+    else:
+        print(f"✅ PASS: Single startup detected (process is stable)")
+    
     return True
 
 def main():
     """Run all lightweight boot regression tests"""
     print("\n" + "="*80)
-    print("LIGHTWEIGHT BOOT REGRESSION TESTING")
+    print("LIGHTWEIGHT BOOT + GPU_OFFLOAD_ONLY REGRESSION TESTING")
     print("="*80)
     print(f"Base URL: {BASE_URL}")
     print(f"Test token: {TOKEN}")
     print(f"Test project: {PROJECT_ID}")
+    print("\nThis is a REGRESSION check after adding GPU_OFFLOAD_ONLY env flag.")
+    print("The memory benefit can't be measured in preview - this test confirms NOTHING BROKE.")
     
     # Run all tests
     test1_passed = test_backend_healthy()
@@ -374,6 +452,7 @@ def main():
     test4_passed = test_auth_session_without_header()
     test5_passed = test_email_password_auth()
     test6_passed = test_translation_still_works()
+    test7_passed = test_gpu_gate_status()
     logs_ok = check_backend_logs()
     
     # Summary
@@ -386,18 +465,23 @@ def main():
     print(f"Test 4 (POST /api/auth/session WITHOUT header): {'✅ PASS' if test4_passed else '❌ FAIL'}")
     print(f"Test 5 (Email/password auth flow): {'✅ PASS' if test5_passed else '❌ FAIL'}")
     print(f"Test 6 (Translation still works): {'✅ PASS' if test6_passed else '❌ FAIL'}")
+    print(f"Test 7 (GPU Gate status): {'✅ PASS' if test7_passed else '❌ FAIL'}")
     print(f"Backend logs check: {'✅ PASS' if logs_ok else '❌ FAIL'}")
     
-    all_passed = test1_passed and test2_passed and test3_passed and test4_passed and test5_passed and test6_passed and logs_ok
+    all_passed = test1_passed and test2_passed and test3_passed and test4_passed and test5_passed and test6_passed and test7_passed and logs_ok
     
     if all_passed:
         print("\n🎉 ALL TESTS PASSED!")
-        print("\nLightweight boot change is working correctly:")
+        print("\nGPU_OFFLOAD_ONLY regression check SUCCESSFUL:")
         print("- Backend boots without SpeechBrain/PyTorch preload")
         print("- Auth endpoints working (session token + email/password)")
         print("- Core endpoints working")
-        print("- Translation still works")
+        print("- Translation still works (Khmer translation verified)")
+        print("- GPU Gate status endpoint working")
         print("- No crashes at startup")
+        print("- Process is stable (not restart loop)")
+        print("\nThe memory benefit can't be measured in preview.")
+        print("User must REDEPLOY to production to push this fix.")
         return 0
     else:
         print("\n❌ SOME TESTS FAILED")

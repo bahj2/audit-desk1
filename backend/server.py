@@ -92,10 +92,17 @@ class GpuOfflineError(RuntimeError):
 
 
 def _gpu_required():
-    """True when the active request's user has configured their OWN Colab GPU
-    (per-user 'bring your own GPU' mode). In this mode heavy GPU steps
-    (Demucs vocal-removal / background-extraction / diarization) must NOT run on
-    the server CPU — they raise GpuOfflineError if the user's Colab is unreachable."""
+    """True when heavy GPU steps (Demucs vocal-removal / background-extraction /
+    diarization) must NOT run on the server CPU — they raise GpuOfflineError if the
+    user's Colab is unreachable instead of loading >1GB PyTorch models into RAM.
+
+    True when EITHER:
+      - GPU_OFFLOAD_ONLY=true (global, default true) — keeps the server memory-light
+        so it never OOM-crashes on small (1Gi) production pods, or
+      - the active request's user has configured their OWN Colab GPU (per-user mode).
+    Set GPU_OFFLOAD_ONLY=false only on a big-RAM host where server-side CPU ML is wanted."""
+    if os.environ.get("GPU_OFFLOAD_ONLY", "true").strip().lower() in ("1", "true", "yes", "on"):
+        return True
     cfg = _user_colab_ctx.get()
     return bool(cfg and cfg.get("url"))
 
