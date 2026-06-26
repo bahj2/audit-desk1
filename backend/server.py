@@ -23,6 +23,11 @@ import time
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
+# Optional Google Cloud Storage backend (S3-compatible HMAC). Imported AFTER
+# load_dotenv so it can read GCS_* env vars. No-ops if GCS_ENABLED is not set.
+import gcs_storage
+
+
 # Auto-install ffmpeg if missing (survives container restarts)
 if not shutil.which("ffmpeg"):
     subprocess.run(["apt-get", "update", "-qq"], capture_output=True)
@@ -136,6 +141,11 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     with open(file_path, "wb") as f:
         f.write(data)
+    # Mirror to cloud (GCS) for durable, unlimited storage when configured.
+    try:
+        gcs_storage.upload_bytes(data, path, content_type)
+    except Exception:
+        pass
     return {"path": path, "size": len(data)}
 
 
@@ -209,7 +219,10 @@ async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_
 def get_object(path: str) -> tuple:
     file_path = LOCAL_STORAGE_DIR / path
     if not file_path.exists():
-        raise FileNotFoundError(f"File not found: {path}")
+        # Pull from cloud (GCS) into the local working cache if available,
+        # so the whole processing pipeline works even after local eviction.
+        if not gcs_storage.download_to(path, str(file_path)):
+            raise FileNotFoundError(f"File not found: {path}")
     with open(file_path, "rb") as f:
         data = f.read()
     ext = path.split(".")[-1].lower() if "." in path else ""
@@ -221,11 +234,35 @@ def get_object(path: str) -> tuple:
     return data, content_types.get(ext, "application/octet-stream")
 
 
-def delete_object(path: str):
-    """Delete a file from local storage."""
+def delete_object(path: str, local_only: bool = False):
+    """Delete a file from local storage (and the cloud copy unless local_only)."""
     file_path = LOCAL_STORAGE_DIR / path
     if file_path.exists():
         file_path.unlink()
+    if not local_only:
+        try:
+            gcs_storage.delete(path)
+        except Exception:
+            pass
+
+
+# Keep references to background offload tasks so they aren't garbage-collected.
+_bg_offload_tasks = set()
+
+
+async def _gcs_offload_original(local_path: str, key: str):
+    """Upload the original media to cloud storage in the background so the HTTP
+    upload response stays fast. The local working copy serves preview/processing
+    until the cleanup sweep evicts it; the cloud copy then takes over."""
+    try:
+        ok = await asyncio.get_event_loop().run_in_executor(
+            None, gcs_storage.upload_file, local_path, key)
+        if ok:
+            logger.info(f"Offloaded original to cloud storage: {key}")
+        else:
+            logger.warning(f"Cloud offload returned False for {key}")
+    except Exception as e:
+        logger.warning(f"Cloud offload error for {key}: {e}")
 
 def get_file_type(filename: str) -> str:
     ext = filename.lower().split('.')[-1] if '.' in filename else ''
@@ -2931,9 +2968,18 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
         {"$set": {
             "original_file_path": result["path"], "original_filename": file.filename,
             "file_type": file_type, "status": "uploaded",
+            "media_expired": False, "local_evicted": False,
             "updated_at": datetime.now(timezone.utc).isoformat()
         }}
     )
+    # Offload the original to cloud storage (GCS) so the small local disk never
+    # becomes the storage limit. Runs in the background; the local copy serves
+    # preview/processing meanwhile, and the cloud copy survives local eviction.
+    if gcs_storage.gcs_enabled():
+        _t = asyncio.create_task(_gcs_offload_original(
+            str(LOCAL_STORAGE_DIR / result["path"]), result["path"]))
+        _bg_offload_tasks.add(_t)
+        _t.add_done_callback(_bg_offload_tasks.discard)
     return await db.projects.find_one({"project_id": project_id}, {"_id": 0})
 
 # Upload actor voice
@@ -5717,7 +5763,14 @@ async def download_file(path: str, request: Request, authorization: str = Header
     from pathlib import Path as _P
     abs_path = _P(str(LOCAL_STORAGE_DIR)) / path
     if not abs_path.exists() or not abs_path.is_file():
-        # Fall back to put/get_object abstraction (S3, etc.) if file isn't on local disk
+        # Local working copy is gone (evicted by the cleanup sweep) — serve
+        # straight from cloud storage via a short-lived signed URL. The browser
+        # streams from GCS with native HTTP Range support, so <video> seeking
+        # and progressive preview still work without using the server's disk.
+        if gcs_storage.gcs_enabled() and gcs_storage.exists(path):
+            from starlette.responses import RedirectResponse
+            return RedirectResponse(url=gcs_storage.signed_url(path), status_code=302)
+        # Fall back to the get_object abstraction if cloud isn't configured.
         try:
             data, content_type = get_object(path)
             return Response(content=data, media_type=content_type, headers={"Accept-Ranges": "bytes"})
@@ -7401,10 +7454,14 @@ async def _media_cleanup_sweep(retention_hours: float, user_id: str = None) -> i
     freed = 0
     try:
         cutoff_str = (datetime.now(timezone.utc) - timedelta(hours=retention_hours)).isoformat()
+        gcs_on = gcs_storage.gcs_enabled()
         query = {
             "updated_at": {"$lt": cutoff_str},
             "$or": [{f: {"$nin": [None, ""]}} for f in _MEDIA_FIELDS],
         }
+        if gcs_on:
+            # Cloud copy persists, so a project only needs local-eviction once.
+            query["local_evicted"] = {"$ne": True}
         if user_id:
             query["user_id"] = user_id
         projection = {"_id": 0, "project_id": 1, "user_id": 1}
@@ -7412,14 +7469,19 @@ async def _media_cleanup_sweep(retention_hours: float, user_id: str = None) -> i
         stale = await db.projects.find(query, projection).to_list(length=500)
         for proj in stale:
             unset = {}
+            evicted_any = False
             for f in _MEDIA_FIELDS:
                 p = proj.get(f)
                 if p:
                     try:
-                        delete_object(p)
+                        # With cloud storage on, drop ONLY the local working copy
+                        # (keep the durable cloud copy); otherwise delete for good.
+                        delete_object(p, local_only=gcs_on)
                     except Exception:
                         pass
-                    unset[f] = ""
+                    evicted_any = True
+                    if not gcs_on:
+                        unset[f] = ""
             proj_dir = LOCAL_STORAGE_DIR / APP_NAME / "uploads" / str(proj.get("user_id", "")) / str(proj.get("project_id", ""))
             if proj_dir.is_dir():
                 try:
@@ -7427,7 +7489,16 @@ async def _media_cleanup_sweep(retention_hours: float, user_id: str = None) -> i
                     shutil.rmtree(proj_dir)
                 except Exception:
                     pass
-            if unset:
+            if gcs_on:
+                # Media still available from the cloud — NOT expired; just mark
+                # the local cache as evicted so we don't re-sweep it every pass.
+                if evicted_any:
+                    await db.projects.update_one(
+                        {"project_id": proj["project_id"]},
+                        {"$set": {"local_evicted": True}},
+                    )
+                    freed += 1
+            elif unset:
                 await db.projects.update_one(
                     {"project_id": proj["project_id"]},
                     {"$unset": unset,

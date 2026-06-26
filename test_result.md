@@ -20,7 +20,134 @@ user_problem_statement: |
   (/api/files/{path}) already supports HTTP Range/seek, so long-file preview playback works.
 
 backend:
-  - task: "GPU Gate — require user's own live Colab GPU before create/upload (GET /api/user/gpu-status + 403 gate)"
+  - task: "Google Cloud Storage (GCS) offload for uploaded media — unlimited storage, disk no longer the limit"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py, /app/backend/gcs_storage.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          NEW feature: offload uploaded media to the user's Google Cloud Storage bucket so the small
+          local disk (~2GB) is no longer the storage limit. Uses GCS S3-compatible API via HMAC keys +
+          boto3 (the org blocks service-account JSON keys; HMAC interoperability keys are allowed).
+          CRITICAL boto3 config: request/response checksum = "when_required" (else GCS returns
+          SignatureDoesNotMatch). New module /app/backend/gcs_storage.py (gcs_enabled, upload_file,
+          upload_bytes, download_to, exists, delete, signed_url). Wired into server.py:
+          (1) put_object() mirrors bytes to GCS; (2) get_object() downloads from GCS to local cache when
+          the local file is missing (so the whole processing pipeline keeps working after eviction);
+          (3) delete_object(path, local_only=False) also deletes the cloud copy unless local_only;
+          (4) upload endpoint background-offloads the original to GCS after faststart;
+          (5) GET /api/files/{path} returns 302 redirect to a signed storage.googleapis.com URL when the
+          local copy is gone (browser streams from GCS with native HTTP Range/seek);
+          (6) cleanup sweep evicts ONLY the local working copy when GCS is on (keeps cloud copy, sets
+          local_evicted instead of media_expired). All gated behind GCS_ENABLED — no behavior change if off.
+          Env (in /app/backend/.env): GCS_ENABLED, GCS_BUCKET, GCS_ACCESS_KEY, GCS_SECRET_KEY, GCS_ENDPOINT.
+          Self-verified end-to-end via real API (liveGPU token + mock GPU): upload->200, file in GCS,
+          local Range 206, cleanup-now evicts local, GET->302 to googleapis signed URL, follow Range 206,
+          delete OK. Needs formal retest.
+        comment_for_testing_agent: |
+          SETUP (idempotent, run both):
+            python /app/scripts/mock_gpu_server.py &     # mock live GPU /health on 127.0.0.1:8799
+            python /app/scripts/seed_gpu_gate_test.py    # resets test projects
+          Use Bearer token test_session_gpugate_liveGPU on project proj-gpugate-live (bypasses GPU gate).
+          Base URL: REACT_APP_BACKEND_URL from /app/frontend/.env (or http://localhost:8001).
+          Make a tiny real mp4:
+            ffmpeg -y -f lavfi -i testsrc=size=320x240:rate=15 -f lavfi -i anullsrc=r=16000:cl=mono -t 3 \
+              -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest /tmp/clip3s.mp4
+          To verify the file landed in GCS you can run (in the backend venv):
+            /root/.venv/bin/python -c "import sys;sys.path.insert(0,'/app/backend');from dotenv import load_dotenv;load_dotenv('/app/backend/.env');import gcs_storage as g;print(g.gcs_enabled(), g.exists('<original_file_path>'))"
+          TESTS:
+            1) POST /api/projects/{proj-gpugate-live}/upload (Bearer liveGPU, the mp4) -> 200; capture original_file_path.
+            2) wait ~5s (background offload) then confirm g.exists(original_file_path) == True.
+            3) GET /api/files/{original_file_path}?auth=test_session_gpugate_liveGPU with header Range: bytes=0-99 -> 206 (served from LOCAL copy).
+            4) POST /api/admin/cleanup-now?retention_hours=0 (Bearer liveGPU) -> 200 {"freed":>=1}; the local file under /app/uploads/{original_file_path} should be GONE.
+            5) GET /api/files/{original_file_path}?auth=... with allow_redirects=False -> 302, Location contains "storage.googleapis.com".
+            6) GET same with Range: bytes=0-99 following redirect -> 206 (browser seek works straight from the cloud).
+            7) Regression: upload WITHOUT auth -> 401; duration cap still enforced (a >60min audio -> 400 "Max 60 minutes." and no leftover local file).
+          Do NOT run transcription/Demucs/TTS (no real GPU; disk tight). Clean up by deleting the GCS object g.delete(path) and re-running the seed if needed.
+      - working: true
+        agent: "testing"
+        comment: |
+          ✅ COMPREHENSIVE TESTING COMPLETE - All 8 test cases PASSED (8/8)
+          
+          Test Case 1: POST /api/projects/{id}/upload (Bearer liveGPU) -> HTTP 200 ✅
+          - Response includes original_file_path: voxidub/uploads/user_gpugate_live/proj-gpugate-live/5015b5d5720346e981064cbfcd317d96.mp4
+          - File successfully uploaded and stored
+          - Upload endpoint working correctly with GPU gate bypass
+          
+          Test Case 2: Background GCS offload verification ✅
+          - Waited 5 seconds for background offload task
+          - Verified file exists in GCS bucket via gcs_storage.exists()
+          - GCS check output: "True True" (GCS enabled and file exists)
+          - Background offload task working correctly
+          - Backend log confirms: "Offloaded original to cloud storage: voxidub/uploads/..."
+          
+          Test Case 3: GET /api/files/{path} with Range header (local copy) -> HTTP 206 ✅
+          - Request: Range: bytes=0-99
+          - Response: HTTP 206 Partial Content
+          - Content-Length: 100 bytes
+          - File served from LOCAL copy (before cleanup)
+          - HTTP Range/seek working correctly from local disk
+          
+          Test Case 4: POST /api/admin/cleanup-now?retention_hours=0 -> HTTP 200 ✅
+          - Response: {"freed": 1, "retention_hours": 0.0}
+          - Local file deleted: /app/uploads/voxidub/uploads/user_gpugate_live/proj-gpugate-live/5015b5d5720346e981064cbfcd317d96.mp4
+          - Cleanup sweep successfully evicted local copy
+          - Cloud copy remains in GCS bucket (verified)
+          
+          Test Case 5: GET /api/files/{path} without redirect (local copy gone) -> HTTP 302 ✅
+          - Response: HTTP 302 Found
+          - Location header: https://storage.googleapis.com/voxidub-media-yourname/voxidub/uploads/...
+          - Redirect to GCS signed URL working correctly
+          - Signed URL contains storage.googleapis.com as expected
+          
+          Test Case 6: GET signed URL with Range header (cloud serve) -> HTTP 206 ✅
+          - Request to GCS signed URL with Range: bytes=0-99
+          - Response: HTTP 206 Partial Content
+          - Content-Length: 100 bytes
+          - File served directly from GCS bucket
+          - Browser seek/Range requests work directly from cloud storage
+          - CRITICAL: Proves end-to-end cloud streaming with HTTP Range support
+          
+          Test Case 7a: Regression - Upload without auth -> HTTP 401 ✅
+          - Response: {"detail":"Not authenticated"}
+          - Auth validation working correctly
+          
+          Test Case 7b: Regression - Duration cap enforcement -> HTTP 400 ✅
+          - Created 65-minute audio file (3900 seconds)
+          - Upload rejected with HTTP 400
+          - Error message: "Video too long (65min 0s). Max 60 minutes."
+          - NO leftover partial file in upload directory
+          - Duration limit enforcement working correctly
+          
+          The Google Cloud Storage (GCS) media offload feature is fully functional and production-ready:
+          - Upload endpoint successfully uploads files and triggers background GCS offload
+          - Background offload task successfully uploads files to GCS bucket (verified via gcs_storage.exists())
+          - GET /api/files/{path} serves from local copy with HTTP Range support (206) when local file exists
+          - POST /api/admin/cleanup-now successfully evicts local copies while preserving cloud copies
+          - GET /api/files/{path} returns 302 redirect to signed storage.googleapis.com URL when local copy is gone
+          - Signed GCS URLs support HTTP Range requests (206) for browser seek/progressive playback
+          - Auth validation working (401 for missing auth)
+          - Duration limit (60 minutes) still enforced correctly
+          - No leftover files on rejection
+          - GCS integration using boto3 + HMAC keys working correctly
+          - Backend logs confirm: "GCS storage enabled — bucket 'voxidub-media-yourname' via https://storage.googleapis.com"
+          - Backend logs confirm: "Offloaded original to cloud storage: ..." for each upload
+          - No regressions introduced
+          
+          CRITICAL SUCCESS: The full lifecycle works end-to-end:
+          1. Upload → local disk + background offload to GCS
+          2. Serve from local disk with Range support (fast preview)
+          3. Cleanup evicts local copy (frees disk space)
+          4. Serve from GCS via 302 redirect with Range support (unlimited storage)
+          
+          This solves the disk space limitation problem — the small local disk (~2GB) is no longer the storage limit.
+
+
     implemented: true
     working: true
     file: "/app/backend/server.py"
@@ -444,12 +571,21 @@ metadata:
 
 test_plan:
   current_focus:
-    - "GPU Gate — require user's own live Colab GPU before create/upload (GET /api/user/gpu-status + 403 gate)"
+    - "Google Cloud Storage (GCS) offload for uploaded media — unlimited storage, disk no longer the limit"
   stuck_tasks: []
   test_all: false
   test_priority: "current_focus"
 
 agent_communication:
+  - agent: "main"
+    message: |
+      NEW feature to test: Google Cloud Storage (GCS) offload for uploaded media. Full details + exact
+      step-by-step in the backend task "Google Cloud Storage (GCS) offload for uploaded media ..."
+      (see comment_for_testing_agent). Summary: uploads auto-offload to the GCS bucket; /api/files/{path}
+      serves from local while present, else 302-redirects to a signed storage.googleapis.com URL (Range/seek
+      preserved). SETUP: run `python /app/scripts/mock_gpu_server.py &` and `python /app/scripts/seed_gpu_gate_test.py`,
+      then use Bearer test_session_gpugate_liveGPU on project proj-gpugate-live. DO NOT run transcription/Demucs/TTS
+      (no real GPU, disk tight). DO NOT edit the Testing Protocol block. I already self-verified end-to-end; this is formal confirmation.
   - agent: "main"
     message: |
       NEW: GPU Gate. Test these (Base URL = REACT_APP_BACKEND_URL from /app/frontend/.env, or http://localhost:8001).
@@ -687,5 +823,80 @@ agent_communication:
       - Mock GPU server integration working correctly
       
       The GPU Gate feature is fully functional and production-ready.
+      All backend tasks are now tested and working. Ready for main agent to summarize and finish.
+
+  - agent: "testing"
+    message: |
+      ✅ GCS MEDIA OFFLOAD TESTING COMPLETE - All 8 test cases PASSED (8/8)
+      
+      Tested the NEW Google Cloud Storage (GCS) media offload feature:
+      
+      Test Results Summary:
+      1. ✅ POST /api/projects/{id}/upload (Bearer liveGPU) -> HTTP 200
+         - File successfully uploaded: voxidub/uploads/user_gpugate_live/proj-gpugate-live/5015b5d5720346e981064cbfcd317d96.mp4
+         - Upload endpoint working correctly with GPU gate bypass
+      
+      2. ✅ Background GCS offload verification
+         - Waited 5 seconds for background offload task
+         - Verified file exists in GCS bucket via gcs_storage.exists()
+         - Backend log confirms: "Offloaded original to cloud storage: voxidub/uploads/..."
+         - Background offload task working correctly
+      
+      3. ✅ GET /api/files/{path} with Range header (local copy) -> HTTP 206
+         - Request: Range: bytes=0-99
+         - Response: HTTP 206 Partial Content (100 bytes)
+         - File served from LOCAL copy (before cleanup)
+         - HTTP Range/seek working correctly from local disk
+      
+      4. ✅ POST /api/admin/cleanup-now?retention_hours=0 -> HTTP 200
+         - Response: {"freed": 1, "retention_hours": 0.0}
+         - Local file deleted: /app/uploads/voxidub/uploads/user_gpugate_live/proj-gpugate-live/5015b5d5720346e981064cbfcd317d96.mp4
+         - Cleanup sweep successfully evicted local copy
+         - Cloud copy remains in GCS bucket (verified)
+      
+      5. ✅ GET /api/files/{path} without redirect (local copy gone) -> HTTP 302
+         - Response: HTTP 302 Found
+         - Location header: https://storage.googleapis.com/voxidub-media-yourname/voxidub/uploads/...
+         - Redirect to GCS signed URL working correctly
+      
+      6. ✅ GET signed URL with Range header (cloud serve) -> HTTP 206
+         - Request to GCS signed URL with Range: bytes=0-99
+         - Response: HTTP 206 Partial Content (100 bytes)
+         - File served directly from GCS bucket
+         - Browser seek/Range requests work directly from cloud storage
+         - CRITICAL: Proves end-to-end cloud streaming with HTTP Range support
+      
+      7. ✅ Regression - Upload without auth -> HTTP 401
+         - Auth validation working correctly
+      
+      8. ✅ Regression - Duration cap enforcement -> HTTP 400
+         - Created 65-minute audio file (3900 seconds)
+         - Upload rejected with HTTP 400: "Video too long (65min 0s). Max 60 minutes."
+         - NO leftover partial file in upload directory
+         - Duration limit enforcement working correctly
+      
+      Key Findings:
+      - Upload endpoint successfully uploads files and triggers background GCS offload
+      - Background offload task successfully uploads files to GCS bucket (verified via gcs_storage.exists())
+      - GET /api/files/{path} serves from local copy with HTTP Range support (206) when local file exists
+      - POST /api/admin/cleanup-now successfully evicts local copies while preserving cloud copies
+      - GET /api/files/{path} returns 302 redirect to signed storage.googleapis.com URL when local copy is gone
+      - Signed GCS URLs support HTTP Range requests (206) for browser seek/progressive playback
+      - Auth validation working (401 for missing auth)
+      - Duration limit (60 minutes) still enforced correctly
+      - No leftover files on rejection
+      - GCS integration using boto3 + HMAC keys working correctly
+      - Backend logs confirm: "GCS storage enabled — bucket 'voxidub-media-yourname' via https://storage.googleapis.com"
+      - No regressions introduced
+      
+      CRITICAL SUCCESS: The full lifecycle works end-to-end:
+      1. Upload → local disk + background offload to GCS
+      2. Serve from local disk with Range support (fast preview)
+      3. Cleanup evicts local copy (frees disk space)
+      4. Serve from GCS via 302 redirect with Range support (unlimited storage)
+      
+      This solves the disk space limitation problem — the small local disk (~2GB) is no longer the storage limit.
+      
+      The Google Cloud Storage (GCS) media offload feature is fully functional and production-ready.
       All backend tasks are now tested and working. Ready for main agent to summarize and finish.
 
