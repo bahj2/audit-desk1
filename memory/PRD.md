@@ -108,6 +108,12 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [!] FUTURE/UX gap: when a user reopens a media_expired project the editor shows no video (must re-upload). A small "media expired — re-upload" banner in the Editor would improve UX (NOT yet added — frontend scope).
 - [ ] STILL PENDING: GPU-Gate frontend UI test (user never decided) + formal backend test-agent run for auto-delete (verified manually instead). Mock GPU /health server left running on :8799 for any gate UI test.
 
+### Session 2026-07c (Bug fix: Khmer translation empty / "Auto-process failed"):
+- [x] Pod was reinitialized (memory limit exceeded → larger machine). Services auto-recovered; .env + gcs_storage.py persisted; GET /api/ OK.
+- [x] USER BUG: Chinese video — transcription + speaker detect worked but KHMER (TRANSLATED) column empty + "Auto-process failed" toast. ROOT CAUSE (backend logs): EMERGENT_LLM_KEY budget exhausted — "litellm.BadRequestError: Budget has been exceeded! Current cost: 1.001, Max budget: 1.0" → translate-segments (Gemini 3.1 Pro) + auto-process role detection (Claude) both 500'd. NOT a code bug.
+- [x] FIX: user supplied fresh EMERGENT_LLM_KEY=sk-emergent-27776Fd7d55A996D2E; updated /app/backend/.env + restarted backend. Tested 4/4 PASS (testing agent): translate-segments→200 with Khmer (U+1780..U+17FF) + status "translated"; quick /api/translate→Khmer; no-auth 401; NO budget errors. Fixture: scripts/seed_translate_test.py (token test_session_translate_001, project proj-translate-001).
+- [!] FOLLOW-UP offered (not yet built): surface a clear "AI credits exhausted — add credits" message in UI instead of generic "Auto-process failed". Also still pending from before: per-user usage limits + rate limiting (cost control), background-ffmpeg reliability win.
+
 ### Session 2026-07b (Feature: Google Cloud Storage offload — "use google cloud" for disk/upload limit):
 - [x] User goal: stop the small local disk (~2GB free) being the storage/upload limit → offload uploaded media to the user's OWN Google Cloud Storage bucket (user pays Google for storage; unlimited).
 - [x] Credential path: user's GCP org enforces `iam.disableServiceAccountKeyCreation` (blocks SA JSON keys). Solved by using GCS S3-compatible **HMAC interoperability keys** + boto3 (already a dep). User created bucket `voxidub-media-yourname` + a user-account HMAC key. CRITICAL boto3 fix: `request_checksum_calculation`/`response_checksum_validation`="when_required" (else GCS → SignatureDoesNotMatch on PUT).
