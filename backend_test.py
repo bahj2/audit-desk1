@@ -11,7 +11,7 @@ import random
 import string
 
 # Base URL from frontend/.env
-BASE_URL = "https://check-my-project-2.preview.emergentagent.com/api"
+BASE_URL = "https://check-this-27.preview.emergentagent.com/api"
 
 # Test token from seed_translate_test.py
 TOKEN = "test_session_translate_001"

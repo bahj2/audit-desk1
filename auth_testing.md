@@ -50,7 +50,7 @@ await page.context().addCookies([{
     secure: true,
     sameSite: "None"
 }]);
-await page.goto("https://check-my-project-2.preview.emergentagent.com/dashboard");
+await page.goto("https://check-this-27.preview.emergentagent.com/dashboard");
 ```
 
 ## Checklist
