@@ -74,7 +74,20 @@ function startBackend() {
     MONGO_URL: store.get("mongoUrl", "mongodb://localhost:27017/voxidub"),
     DB_NAME: "voxidub",
     JWT_SECRET: "voxidub_desktop_secret_2026",
+    // Client's OWN keys (entered in the in-app "API Keys" screen):
+    // GEMINI_API_KEY → backend talks DIRECTLY to Google Gemini (client pays Google).
+    // EMERGENT_LLM_KEY kept for backward compat (used only if no Gemini key).
+    GEMINI_API_KEY: store.get("geminiKey", ""),
     EMERGENT_LLM_KEY: store.get("emergentKey", ""),
+    HF_TOKEN: store.get("hfToken", ""),
+    HUGGINGFACE_HUB_TOKEN: store.get("hfToken", ""),
+    // Desktop runtime profile: local Whisper on the client's CPU; heavy GPU
+    // steps (Demucs/diarize/VoxCPM2) go to the client's own Colab (GPU Gate).
+    USE_LOCAL_WHISPER: "true",
+    USE_LOCAL_TRANSLATE: "true",
+    WHISPER_MODEL_SIZE: store.get("whisperModel", "large-v3-turbo"),
+    GPU_OFFLOAD_ONLY: "true",
+    PRELOAD_SPEAKER_MODEL: "false",
     DESKTOP_MODE: "true",
   };
 
@@ -176,11 +189,25 @@ ipcMain.handle("activate-license", async (_, key) => {
 ipcMain.handle("get-settings", () => ({
   mongoUrl: store.get("mongoUrl", "mongodb://localhost:27017/voxidub"),
   emergentKey: store.get("emergentKey", ""),
+  geminiKey: store.get("geminiKey", ""),
+  hfToken: store.get("hfToken", ""),
 }));
 
 ipcMain.handle("save-settings", (_, settings) => {
   if (settings.mongoUrl) store.set("mongoUrl", settings.mongoUrl);
-  if (settings.emergentKey) store.set("emergentKey", settings.emergentKey);
+  if (settings.emergentKey !== undefined) store.set("emergentKey", settings.emergentKey);
+  if (settings.geminiKey !== undefined) store.set("geminiKey", settings.geminiKey);
+  if (settings.hfToken !== undefined) store.set("hfToken", settings.hfToken);
+  // Restart the backend so new keys take effect immediately (env is set at spawn).
+  try {
+    if (backendProcess) {
+      backendProcess.kill();
+      backendProcess = null;
+    }
+    setTimeout(() => startBackend(), 1500);
+  } catch (e) {
+    console.log("Backend restart after settings save failed:", e);
+  }
   return { success: true };
 });
 

@@ -133,6 +133,62 @@ queue_status = {}  # project_id -> {"position": int, "status": str, "step": str,
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
+# ── Client-owned Gemini key (desktop .exe / self-hosted mode) ──────────────────
+# When GEMINI_API_KEY is set (the desktop app passes the CLIENT's own Google AI
+# Studio key), ALL LLM calls go DIRECTLY to the Gemini API — the client pays
+# Google themselves and no Emergent universal key is needed. Claude/anthropic
+# model requests are transparently rerouted to Gemini (client only owns a
+# Gemini key). When GEMINI_API_KEY is absent (hosted/preview), behavior is
+# UNCHANGED: emergentintegrations LlmChat with EMERGENT_LLM_KEY.
+GEMINI_API_KEY = (os.environ.get('GEMINI_API_KEY') or '').strip()
+GEMINI_DIRECT_MODEL = os.environ.get('GEMINI_DIRECT_MODEL', 'gemini-3.1-pro-preview')
+
+
+class DirectGeminiChat:
+    """Drop-in replacement for emergentintegrations LlmChat (same .with_model /
+    .send_message interface) that calls the Google Gemini API directly with the
+    client's own GEMINI_API_KEY via the google-genai SDK."""
+
+    def __init__(self, api_key: str = None, session_id: str = None, system_message: str = ""):
+        self.system_message = system_message or ""
+        self.model = GEMINI_DIRECT_MODEL
+
+    def with_model(self, provider: str, model: str):
+        if provider == "gemini" and model:
+            # Direct Gemini API accepts the same names (e.g. "gemini-3.1-pro-preview")
+            self.model = model
+        else:
+            # anthropic/openai request but client only has a Gemini key → reroute
+            self.model = GEMINI_DIRECT_MODEL
+        return self
+
+    async def send_message(self, message) -> str:
+        from google import genai as _genai
+        from google.genai import types as _genai_types
+        text = getattr(message, "text", None) or str(message)
+        client = _genai.Client(api_key=GEMINI_API_KEY)
+        cfg = _genai_types.GenerateContentConfig(system_instruction=self.system_message) if self.system_message else None
+        try:
+            resp = await client.aio.models.generate_content(model=self.model, contents=text, config=cfg)
+        except Exception as e:
+            if self.model != "gemini-3.5-flash":
+                logger.warning(f"Direct Gemini model '{self.model}' failed ({str(e)[:120]}) — retrying with gemini-3.5-flash")
+                resp = await client.aio.models.generate_content(model="gemini-3.5-flash", contents=text, config=cfg)
+            else:
+                raise
+        return resp.text or ""
+
+
+def make_llm_chat(api_key=None, session_id=None, system_message=""):
+    """Factory used at every LLM call site. Priority:
+    1) client's own Gemini key (GEMINI_API_KEY env, desktop mode) → DirectGeminiChat
+    2) Emergent universal key → emergentintegrations LlmChat (hosted default)."""
+    if GEMINI_API_KEY:
+        return DirectGeminiChat(api_key=api_key, session_id=session_id, system_message=system_message)
+    from emergentintegrations.llm.chat import LlmChat as _EmergentLlmChat
+    return _EmergentLlmChat(api_key=api_key or EMERGENT_LLM_KEY, session_id=session_id, system_message=system_message)
+
+
 if HF_TOKEN:
     # Make sure all huggingface_hub-based libraries (transformers, speechbrain,
     # demucs, gradio_client) see the token. Setting env vars covers every code path.
@@ -3148,7 +3204,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
             # Step 2b: Detect ROLES in background (non-blocking, updates after save)
             async def _detect_roles_background():
                 try:
-                    detect_chat = LlmChat(
+                    detect_chat = make_llm_chat(
                         api_key=EMERGENT_LLM_KEY,
                         session_id=f"roles_{project_id}_{uuid.uuid4().hex[:6]}",
                         system_message="""You analyze dialogue to identify character ROLES only. Speakers and genders are already detected from audio.
@@ -3374,7 +3430,7 @@ async def translate_segments(project_id: str, target_language: str = Query("km")
             chunk_end = min(chunk_start + TRANSLATE_CHUNK_SIZE, len(segments))
             chunk = segments[chunk_start:chunk_end]
             
-            chat = LlmChat(
+            chat = make_llm_chat(
                 api_key=EMERGENT_LLM_KEY,
                 session_id=f"translate_seg_{project_id}_{uuid.uuid4().hex[:6]}",
                 system_message=f"""You are a {source_lang_name} to {target_lang_name} translator. Translate each numbered {source_lang_name} line to {target_lang_name}.
@@ -3572,7 +3628,7 @@ Script:
         script_text = "\n".join(script_lines)
         prompt = _build_prompt(script_text)
         try:
-            chat = LlmChat(
+            chat = make_llm_chat(
                 api_key=EMERGENT_LLM_KEY,
                 session_id=f"detect_chars_{project_id}_{uuid.uuid4().hex[:6]}",
                 system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
@@ -3601,7 +3657,7 @@ Script:
             chunk_text = "\n".join(chunk)
             prompt = _build_prompt(chunk_text, is_chunk=True, chunk_num=ci + 1, total_chunks=total_chunks)
             try:
-                chat = LlmChat(
+                chat = make_llm_chat(
                     api_key=EMERGENT_LLM_KEY,
                     session_id=f"detect_chars_{project_id}_c{ci}_{uuid.uuid4().hex[:6]}",
                     system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
@@ -3666,7 +3722,7 @@ Return STRICT JSON array with your final verdict per speaker_id:
 Same rules: MAX 3 WORD names, honest confidence, Khmer transliteration.
 """
             try:
-                chat = LlmChat(
+                chat = make_llm_chat(
                     api_key=EMERGENT_LLM_KEY,
                     session_id=f"detect_chars_{project_id}_xval_{uuid.uuid4().hex[:6]}",
                     system_message="You are a precise script analyst. Output ONLY valid JSON arrays, no prose, no markdown."
@@ -3941,7 +3997,7 @@ STRICT RULES:
 """
 
         try:
-            chat = LlmChat(
+            chat = make_llm_chat(
                 api_key=EMERGENT_LLM_KEY,
                 session_id=f"split_{project_id}_{spk}_{uuid.uuid4().hex[:6]}",
                 system_message="You are a precise script analyst. Output ONLY valid JSON, no prose, no markdown fences."
@@ -5855,7 +5911,7 @@ async def quick_translate(request: TranslateRequest, authorization: str = Header
     from emergentintegrations.llm.chat import LlmChat, UserMessage
     await get_current_user(authorization)
     target_name = LANGUAGE_NAMES.get(request.target_language, request.target_language)
-    chat = LlmChat(
+    chat = make_llm_chat(
         api_key=EMERGENT_LLM_KEY,
         session_id=f"quick_translate_{uuid.uuid4().hex[:8]}",
         system_message=f"You are a professional translator. Translate to {target_name}. Only output the {target_name} translation."
@@ -6998,7 +7054,7 @@ async def tool_translate_srt(srt: UploadFile = File(...), target_language: str =
     if not text_lines:
         raise HTTPException(status_code=400, detail="No text found in SRT")
     target_name = LANGUAGE_NAMES.get(target_language, target_language)
-    chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"srt_{uuid.uuid4().hex[:6]}",
+    chat = make_llm_chat(api_key=EMERGENT_LLM_KEY, session_id=f"srt_{uuid.uuid4().hex[:6]}",
         system_message=f"Translate the following subtitles to {target_name}. Keep the same number of lines. Return ONLY the translated lines, one per line.")
     # Gemini 3.1 Pro — best for Khmer/Asian SRT translation
     chat.with_model("gemini", "gemini-3.1-pro-preview")
@@ -7029,7 +7085,7 @@ async def tool_translate_text(req: TranslateTextReq, authorization: str = Header
     from emergentintegrations.llm.chat import LlmChat, UserMessage
     await get_current_user(authorization)
     target_name = LANGUAGE_NAMES.get(req.target_language, req.target_language)
-    chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"txt_{uuid.uuid4().hex[:6]}",
+    chat = make_llm_chat(api_key=EMERGENT_LLM_KEY, session_id=f"txt_{uuid.uuid4().hex[:6]}",
         system_message=f"Translate the text to {target_name}. Return ONLY the translation, nothing else.")
     # Gemini 3.1 Pro — best for Khmer/Asian text translation
     chat.with_model("gemini", "gemini-3.1-pro-preview")
@@ -7079,7 +7135,7 @@ async def tool_ai_clips(video: UploadFile = File(...), clip_count: int = Form(3)
         segments = response.segments if hasattr(response, 'segments') else []
         # Ask GPT to pick best moments
         seg_text = "\n".join([f"{s['start']:.1f}-{s['end']:.1f}: {s['text']}" for s in segments])
-        chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"clips_{uuid.uuid4().hex[:6]}",
+        chat = make_llm_chat(api_key=EMERGENT_LLM_KEY, session_id=f"clips_{uuid.uuid4().hex[:6]}",
             system_message=f"""Pick the {clip_count} most interesting/engaging moments from this video transcript.
 Each clip should be about {clip_duration} seconds long. Video is {duration:.0f}s total.
 Return ONLY a JSON array: [{{"start": 10.0, "end": 40.0, "reason": "..."}}]""")
@@ -7234,7 +7290,7 @@ async def tool_voice_replace(video: UploadFile = File(...), extra_text: str = Fo
         if extra_text.strip():
             prompt_text += f"\n\nAdditional text to include:\n{extra_text}"
         
-        chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"vr_{uuid.uuid4().hex[:6]}",
+        chat = make_llm_chat(api_key=EMERGENT_LLM_KEY, session_id=f"vr_{uuid.uuid4().hex[:6]}",
             system_message=f"Rewrite and translate the following speech into {target_name}. Make it sound natural and professional. If additional text is provided, incorporate it naturally. Return ONLY the translated text.")
         # Gemini 3.1 Pro — best for Khmer/Asian speech rewriting
         chat.with_model("gemini", "gemini-3.1-pro-preview")

@@ -1,337 +1,435 @@
 #!/usr/bin/env python3
 """
-Backend test for VoxCPM2 on user's Colab GPU feature.
-Tests the NEW synthesize_voxcpm() flow: tries Colab GPU /voxcpm first, falls back to HF Space.
+Backend test for Client-owned Gemini key (desktop mode) refactor
+Tests the make_llm_chat factory + DirectGeminiChat implementation
 """
 import requests
-import os
+import json
 import sys
 import time
 import subprocess
+import os
 
-# Base URL from environment
-BASE_URL = os.getenv("REACT_APP_BACKEND_URL", "https://check-this-27.preview.emergentagent.com")
+BASE_URL = "https://check-this-27.preview.emergentagent.com"
 API_BASE = f"{BASE_URL}/api"
 
-# Test credentials from /app/memory/test_credentials.md
-TOKEN_LIVE_GPU = "test_session_gpugate_liveGPU"  # user with colab_gpu_url=http://127.0.0.1:8799
-TOKEN_NO_GPU = "test_session_gpugate_noGPU"      # user with no Colab GPU configured
-TOKEN_TRANSLATE = "test_session_translate_001"   # for regression tests
+# Test credentials
+TOKEN_TRANSLATE = "test_session_translate_001"
+PROJECT_ID = "proj-translate-001"
 
-def test_1_colab_first_path():
-    """Test 1: COLAB-FIRST PATH - POST /api/voxcpm-preview with liveGPU token"""
-    print("\n" + "="*80)
-    print("TEST 1: COLAB-FIRST PATH (liveGPU user → mock GPU server)")
-    print("="*80)
-    
-    url = f"{API_BASE}/voxcpm-preview"
-    headers = {"Authorization": f"Bearer {TOKEN_LIVE_GPU}"}
-    payload = {
-        "text": "hello from voxcpm2",
-        "control_instruction": "cheerful",
-        "cfg_value": 2.0
-    }
-    
-    print(f"POST {url}")
-    print(f"Headers: {headers}")
-    print(f"Payload: {payload}")
-    
-    response = requests.post(url, json=payload, headers=headers, timeout=60)
-    
-    print(f"Status: {response.status_code}")
-    print(f"Content-Type: {response.headers.get('Content-Type')}")
-    print(f"Content-Length: {len(response.content)} bytes")
-    
-    # Verify response
-    assert response.status_code == 200, f"Expected 200, got {response.status_code}"
-    assert response.headers.get('Content-Type') in ['audio/wav', 'audio/mpeg'], f"Expected audio/wav or audio/mpeg, got {response.headers.get('Content-Type')}"
-    assert len(response.content) > 1000, f"Expected >1000 bytes, got {len(response.content)}"
-    assert response.content[:4] == b"RIFF", f"Expected RIFF header, got {response.content[:4]}"
-    
-    # Check backend logs for Colab GPU usage
-    print("\nChecking backend logs for 'VoxCPM2 (Colab GPU'...")
-    log_result = subprocess.run(
-        ["tail", "-n", "50", "/var/log/supervisor/backend.err.log"],
-        capture_output=True, text=True
-    )
-    if "VoxCPM2 (Colab GPU" in log_result.stdout:
-        print("✅ Backend log confirms: VoxCPM2 (Colab GPU) was used")
-    else:
-        print("⚠️  Backend log does NOT contain 'VoxCPM2 (Colab GPU' in last 50 lines")
-        print("Last 10 lines of log:")
-        print("\n".join(log_result.stdout.split("\n")[-10:]))
-    
-    print("✅ TEST 1 PASSED: Colab-first path working (200, RIFF wav, ~32KB)")
-    return True
+def print_test(name):
+    print(f"\n{'='*80}")
+    print(f"TEST: {name}")
+    print('='*80)
 
+def print_result(success, message):
+    status = "✅ PASS" if success else "❌ FAIL"
+    print(f"{status}: {message}")
+    return success
 
-def test_2_clone_with_reference():
-    """Test 2: CLONE WITH REFERENCE - POST /api/voxcpm-clone-preview with reference audio"""
-    print("\n" + "="*80)
-    print("TEST 2: CLONE WITH REFERENCE (multipart with reference audio)")
-    print("="*80)
-    
-    # Create a tiny reference WAV file
-    ref_path = "/tmp/ref.wav"
-    print(f"Creating reference audio: {ref_path}")
+def check_khmer_unicode(text):
+    """Check if text contains Khmer Unicode characters (U+1780-U+17FF)"""
+    if not text:
+        return False
+    return any('\u1780' <= char <= '\u17ff' for char in text)
+
+def reseed_translate_fixture():
+    """Re-seed the translate test fixture"""
+    print("\n🔄 Re-seeding translate fixture...")
     result = subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", 
-         "-ar", "16000", "-ac", "1", ref_path],
-        capture_output=True, text=True
+        ["python", "/app/scripts/seed_translate_test.py"],
+        cwd="/app/backend",
+        capture_output=True,
+        text=True
     )
-    if result.returncode != 0:
-        print(f"⚠️  ffmpeg failed: {result.stderr}")
+    if result.returncode == 0:
+        print("✅ Fixture re-seeded successfully")
+        return True
+    else:
+        print(f"❌ Failed to re-seed: {result.stderr}")
+        return False
+
+def get_backend_logs(lines=50):
+    """Get recent backend logs"""
+    result = subprocess.run(
+        ["tail", "-n", str(lines), "/var/log/supervisor/backend.err.log"],
+        capture_output=True,
+        text=True
+    )
+    return result.stdout
+
+def check_log_for_pattern(pattern, logs=None):
+    """Check if pattern exists in backend logs"""
+    if logs is None:
+        logs = get_backend_logs(100)
+    return pattern in logs
+
+def test_phase_a_default_hosted_path():
+    """
+    PHASE A: Test default hosted path (GEMINI_API_KEY not set)
+    Should use emergentintegrations LlmChat with EMERGENT_LLM_KEY
+    """
+    print_test("PHASE A: Default Hosted Path (GEMINI_API_KEY not set)")
+    
+    # Test 1: Health check
+    print("\n[A1] GET /api/ -> 200")
+    resp = requests.get(f"{API_BASE}/")
+    success = resp.status_code == 200 and resp.json().get("message") == "VoxiDub API"
+    print_result(success, f"Status: {resp.status_code}, Response: {resp.json()}")
+    if not success:
         return False
     
-    assert os.path.exists(ref_path), f"Reference file not created: {ref_path}"
-    print(f"✅ Reference audio created: {os.path.getsize(ref_path)} bytes")
+    # Re-seed fixture
+    if not reseed_translate_fixture():
+        return False
     
-    url = f"{API_BASE}/voxcpm-clone-preview"
-    headers = {"Authorization": f"Bearer {TOKEN_LIVE_GPU}"}
-    
-    with open(ref_path, "rb") as f:
-        files = {"reference_audio": ("ref.wav", f, "audio/wav")}
-        data = {
-            "text": "clone test",
-            "control_instruction": "",
-            "cfg_value": 2.0
-        }
-        
-        print(f"POST {url}")
-        print(f"Headers: {headers}")
-        print(f"Data: {data}")
-        print(f"Files: reference_audio=ref.wav")
-        
-        response = requests.post(url, data=data, files=files, headers=headers, timeout=60)
-    
-    print(f"Status: {response.status_code}")
-    print(f"Content-Type: {response.headers.get('Content-Type')}")
-    print(f"Content-Length: {len(response.content)} bytes")
-    
-    # Verify response
-    assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
-    assert response.headers.get('Content-Type') in ['audio/wav', 'audio/mpeg'], f"Expected audio/wav or audio/mpeg, got {response.headers.get('Content-Type')}"
-    assert len(response.content) > 1000, f"Expected >1000 bytes, got {len(response.content)}"
-    assert response.content[:4] == b"RIFF", f"Expected RIFF header, got {response.content[:4]}"
-    
-    print("✅ TEST 2 PASSED: Clone with reference working (200, RIFF wav)")
-    return True
-
-
-def test_3_fallback_path():
-    """Test 3: FALLBACK PATH (best-effort) - POST /api/voxcpm-preview with noGPU token"""
-    print("\n" + "="*80)
-    print("TEST 3: FALLBACK PATH (noGPU user → HuggingFace Space)")
-    print("="*80)
-    print("⚠️  This test hits the REAL HuggingFace Space — attempting at most TWICE")
-    print("⚠️  Using 250s client timeout")
-    
-    url = f"{API_BASE}/voxcpm-preview"
-    headers = {"Authorization": f"Bearer {TOKEN_NO_GPU}"}
-    payload = {
-        "text": "fallback test",
-        "cfg_value": 2.0
-    }
-    
-    print(f"POST {url}")
-    print(f"Headers: {headers}")
-    print(f"Payload: {payload}")
-    
-    max_attempts = 2
-    for attempt in range(1, max_attempts + 1):
-        print(f"\nAttempt {attempt}/{max_attempts}...")
-        try:
-            response = requests.post(url, json=payload, headers=headers, timeout=250)
-            
-            print(f"Status: {response.status_code}")
-            print(f"Content-Type: {response.headers.get('Content-Type')}")
-            print(f"Content-Length: {len(response.content)} bytes")
-            
-            # ACCEPTABLE outcomes:
-            # 1) 200 with RIFF wav (HF Space worked)
-            # 2) 429 quota message
-            # 3) 502 with detail mentioning "re-download the updated Colab notebook"
-            
-            if response.status_code == 200:
-                if response.content[:4] == b"RIFF":
-                    print("✅ TEST 3 PASSED: Fallback to HF Space worked (200, RIFF wav)")
-                    return True
-                else:
-                    print(f"⚠️  Got 200 but not RIFF: {response.content[:20]}")
-            elif response.status_code == 429:
-                print(f"✅ TEST 3 PASSED: Got 429 quota message (acceptable): {response.json().get('detail', '')[:200]}")
-                return True
-            elif response.status_code == 502:
-                detail = response.json().get('detail', '')
-                if "re-download the updated Colab notebook" in detail:
-                    print(f"✅ TEST 3 PASSED: Got 502 with expected message (acceptable): {detail[:200]}")
-                    return True
-                else:
-                    print(f"⚠️  Got 502 but unexpected detail: {detail[:200]}")
-            else:
-                print(f"⚠️  Unexpected status {response.status_code}: {response.text[:200]}")
-            
-            # If we got here and it's not the last attempt, retry
-            if attempt < max_attempts:
-                print("Retrying in 5 seconds...")
-                time.sleep(5)
-        
-        except requests.exceptions.Timeout:
-            print(f"❌ FAIL: Request timed out after 250s (attempt {attempt}/{max_attempts})")
-            if attempt < max_attempts:
-                print("Retrying...")
-                time.sleep(5)
-        except Exception as e:
-            print(f"⚠️  Exception: {str(e)[:200]}")
-            if attempt < max_attempts:
-                print("Retrying in 5 seconds...")
-                time.sleep(5)
-    
-    # If we exhausted all attempts without a clear pass, it's still acceptable
-    # as long as we didn't get an unrelated 500 traceback
-    print("⚠️  TEST 3: Could not get a definitive pass after 2 attempts")
-    print("⚠️  This is acceptable for external HF Space dependency")
-    print("✅ TEST 3 PASSED (best-effort): No unrelated 500 errors")
-    return True
-
-
-def test_4_auth():
-    """Test 4: AUTH - POST /api/voxcpm-preview without Authorization"""
-    print("\n" + "="*80)
-    print("TEST 4: AUTH (no Authorization header)")
-    print("="*80)
-    
-    url = f"{API_BASE}/voxcpm-preview"
-    payload = {
-        "text": "test",
-        "cfg_value": 2.0
-    }
-    
-    print(f"POST {url}")
-    print(f"Payload: {payload}")
-    print("Headers: (no Authorization)")
-    
-    response = requests.post(url, json=payload, timeout=30)
-    
-    print(f"Status: {response.status_code}")
-    print(f"Response: {response.text[:200]}")
-    
-    # Verify response
-    assert response.status_code in [401, 403], f"Expected 401 or 403, got {response.status_code}"
-    
-    print(f"✅ TEST 4 PASSED: Auth validation working ({response.status_code})")
-    return True
-
-
-def test_5_regression():
-    """Test 5: REGRESSION - basic endpoints still work"""
-    print("\n" + "="*80)
-    print("TEST 5: REGRESSION (basic endpoints)")
-    print("="*80)
-    
-    # Test 5a: GET /api/
-    print("\n[5a] GET /api/")
-    url = f"{API_BASE}/"
-    response = requests.get(url, timeout=30)
-    print(f"Status: {response.status_code}")
-    print(f"Response: {response.json()}")
-    assert response.status_code == 200, f"Expected 200, got {response.status_code}"
-    assert response.json().get("message") == "VoxiDub API", f"Unexpected response: {response.json()}"
-    print("✅ [5a] PASSED: GET /api/ working")
-    
-    # Test 5b: GET /api/auth/me with Bearer token
-    print("\n[5b] GET /api/auth/me with Bearer token")
-    url = f"{API_BASE}/auth/me"
+    # Test 2: Translate segments to Khmer
+    print("\n[A2] POST /api/projects/proj-translate-001/translate-segments?target_language=km")
     headers = {"Authorization": f"Bearer {TOKEN_TRANSLATE}"}
-    response = requests.get(url, headers=headers, timeout=30)
-    print(f"Status: {response.status_code}")
-    print(f"Response: {response.json()}")
-    assert response.status_code == 200, f"Expected 200, got {response.status_code}"
-    assert response.json().get("email") == "translate@test.com", f"Unexpected email: {response.json().get('email')}"
-    print("✅ [5b] PASSED: GET /api/auth/me working")
+    resp = requests.post(
+        f"{API_BASE}/projects/{PROJECT_ID}/translate-segments?target_language=km",
+        headers=headers,
+        timeout=120
+    )
     
-    print("\n✅ TEST 5 PASSED: Regression tests passed")
+    print(f"Status: {resp.status_code}")
+    if resp.status_code != 200:
+        print_result(False, f"Expected 200, got {resp.status_code}: {resp.text}")
+        return False
+    
+    data = resp.json()
+    segments = data.get("segments", [])
+    print(f"Segments count: {len(segments)}")
+    
+    # Check each segment has non-empty Khmer translation
+    all_khmer = True
+    for i, seg in enumerate(segments):
+        translated = seg.get("translated", "")
+        has_khmer = check_khmer_unicode(translated)
+        print(f"  Segment {i}: '{seg.get('text', '')}' -> '{translated}' (Khmer: {has_khmer})")
+        if not translated or not has_khmer:
+            all_khmer = False
+    
+    if not all_khmer:
+        print_result(False, "Some segments missing Khmer translation")
+        return False
+    
+    print_result(True, "All 3 segments have non-empty Khmer translations")
+    
+    # Test 3: Check backend logs - should NOT contain "Direct Gemini"
+    print("\n[A3] Backend log check - should NOT contain 'Direct Gemini'")
+    time.sleep(2)  # Wait for logs to flush
+    logs = get_backend_logs(200)
+    
+    # Get only recent logs (last 50 lines) to avoid old test runs
+    recent_logs = '\n'.join(logs.split('\n')[-50:])
+    
+    has_direct_gemini = "Direct Gemini" in recent_logs
+    if has_direct_gemini:
+        print("⚠️  Found 'Direct Gemini' in recent logs (should use Emergent path):")
+        for line in recent_logs.split('\n'):
+            if "Direct Gemini" in line or "gemini" in line.lower():
+                print(f"  {line}")
+        print_result(False, "Backend used Direct Gemini path (should use Emergent)")
+        return False
+    
+    print_result(True, "Backend logs do NOT contain 'Direct Gemini' - using Emergent path as expected")
+    
     return True
 
+def test_phase_b_client_gemini_key():
+    """
+    PHASE B: Test client's own Gemini key path
+    Should use DirectGeminiChat with fallback to gemini-3.5-flash
+    """
+    print_test("PHASE B: Client's Own Gemini Key Path")
+    
+    # Test 4: Add GEMINI_API_KEY to .env
+    print("\n[B4] Adding GEMINI_API_KEY to /app/backend/.env")
+    
+    # Read current .env
+    with open("/app/backend/.env", "r") as f:
+        env_content = f.read()
+    
+    # Check if GEMINI_API_KEY already exists
+    if "GEMINI_API_KEY=" in env_content:
+        print("⚠️  GEMINI_API_KEY already exists in .env - removing it first")
+        lines = env_content.split('\n')
+        env_content = '\n'.join([line for line in lines if not line.startswith("GEMINI_API_KEY=")])
+    
+    # Get GEMINI_TTS_API_KEY value
+    gemini_tts_key = None
+    for line in env_content.split('\n'):
+        if line.startswith("GEMINI_TTS_API_KEY="):
+            gemini_tts_key = line.split('=', 1)[1]
+            break
+    
+    if not gemini_tts_key:
+        print_result(False, "Could not find GEMINI_TTS_API_KEY in .env")
+        return False
+    
+    print(f"Found GEMINI_TTS_API_KEY: {gemini_tts_key[:20]}...")
+    
+    # Append GEMINI_API_KEY
+    with open("/app/backend/.env", "a") as f:
+        f.write(f"\nGEMINI_API_KEY={gemini_tts_key}\n")
+    
+    print("✅ Added GEMINI_API_KEY to .env")
+    
+    # Restart backend
+    print("\n🔄 Restarting backend...")
+    subprocess.run(["sudo", "supervisorctl", "restart", "backend"], check=True)
+    
+    # Wait for backend to be ready
+    print("⏳ Waiting for backend to be ready...")
+    for i in range(30):
+        time.sleep(2)
+        try:
+            resp = requests.get(f"{API_BASE}/", timeout=5)
+            if resp.status_code == 200:
+                print(f"✅ Backend ready after {(i+1)*2}s")
+                break
+        except:
+            pass
+    else:
+        print_result(False, "Backend did not become ready after 60s")
+        return False
+    
+    # Test 5: Translate with Direct Gemini (expect fallback to gemini-3.5-flash)
+    print("\n[B5] POST /api/projects/proj-translate-001/translate-segments?target_language=km (with GEMINI_API_KEY)")
+    
+    # Re-seed fixture
+    if not reseed_translate_fixture():
+        return False
+    
+    headers = {"Authorization": f"Bearer {TOKEN_TRANSLATE}"}
+    resp = requests.post(
+        f"{API_BASE}/projects/{PROJECT_ID}/translate-segments?target_language=km",
+        headers=headers,
+        timeout=120
+    )
+    
+    print(f"Status: {resp.status_code}")
+    if resp.status_code != 200:
+        print(f"Response: {resp.text}")
+        # Check if it's a quota error
+        if resp.status_code in [429, 500]:
+            print("⚠️  Checking if this is an external quota error...")
+            try:
+                error_data = resp.json()
+                if "quota" in str(error_data).lower() or "rate limit" in str(error_data).lower():
+                    print_result(True, "EXTERNAL QUOTA LIMITED (not a code bug) - error propagated as clean JSON")
+                    return True
+            except:
+                pass
+        print_result(False, f"Expected 200, got {resp.status_code}")
+        return False
+    
+    data = resp.json()
+    segments = data.get("segments", [])
+    print(f"Segments count: {len(segments)}")
+    
+    # Check each segment has non-empty Khmer translation
+    all_khmer = True
+    for i, seg in enumerate(segments):
+        translated = seg.get("translated", "")
+        has_khmer = check_khmer_unicode(translated)
+        print(f"  Segment {i}: '{translated[:50]}...' (Khmer: {has_khmer})")
+        if not translated or not has_khmer:
+            all_khmer = False
+    
+    if not all_khmer:
+        print_result(False, "Some segments missing Khmer translation")
+        return False
+    
+    print_result(True, "All segments have non-empty Khmer translations")
+    
+    # Check backend logs for Direct Gemini + fallback
+    print("\n[B5-LOG] Backend log check - should contain Direct Gemini fallback messages")
+    time.sleep(2)
+    logs = get_backend_logs(200)
+    
+    # Get only recent logs
+    recent_logs = '\n'.join(logs.split('\n')[-100:])
+    
+    has_direct_gemini = "Direct Gemini" in recent_logs
+    has_failed = "failed" in recent_logs.lower() and "gemini" in recent_logs.lower()
+    has_retry = "retrying" in recent_logs.lower() or "fallback" in recent_logs.lower() or "gemini-3.5-flash" in recent_logs.lower()
+    
+    print(f"  Has 'Direct Gemini': {has_direct_gemini}")
+    print(f"  Has failure message: {has_failed}")
+    print(f"  Has retry/fallback: {has_retry}")
+    
+    if has_direct_gemini:
+        print("\n📋 Relevant log lines:")
+        for line in recent_logs.split('\n'):
+            if "gemini" in line.lower() or "Direct" in line:
+                print(f"  {line}")
+    
+    if not has_direct_gemini:
+        print_result(False, "Backend logs do NOT contain 'Direct Gemini' - should use Direct path")
+        return False
+    
+    # Note: The fallback behavior depends on quota status
+    if has_retry or has_failed:
+        print_result(True, "Backend used Direct Gemini path with fallback behavior (as expected)")
+    else:
+        print_result(True, "Backend used Direct Gemini path (fallback may not have been needed)")
+    
+    return True
+
+def test_phase_b_cleanup():
+    """
+    PHASE B Test 6: Cleanup - remove GEMINI_API_KEY and verify default path works again
+    """
+    print_test("PHASE B CLEANUP: Remove GEMINI_API_KEY and verify default path")
+    
+    print("\n[B6] Removing GEMINI_API_KEY from /app/backend/.env")
+    
+    # Read current .env
+    with open("/app/backend/.env", "r") as f:
+        lines = f.readlines()
+    
+    # Remove GEMINI_API_KEY line
+    new_lines = [line for line in lines if not line.strip().startswith("GEMINI_API_KEY=")]
+    
+    with open("/app/backend/.env", "w") as f:
+        f.writelines(new_lines)
+    
+    print("✅ Removed GEMINI_API_KEY from .env")
+    
+    # Restart backend
+    print("\n🔄 Restarting backend...")
+    subprocess.run(["sudo", "supervisorctl", "restart", "backend"], check=True)
+    
+    # Wait for backend to be ready
+    print("⏳ Waiting for backend to be ready...")
+    for i in range(30):
+        time.sleep(2)
+        try:
+            resp = requests.get(f"{API_BASE}/", timeout=5)
+            if resp.status_code == 200:
+                print(f"✅ Backend ready after {(i+1)*2}s")
+                break
+        except:
+            pass
+    else:
+        print_result(False, "Backend did not become ready after 60s")
+        return False
+    
+    # Verify health check
+    print("\n[B6-HEALTH] GET /api/ -> 200")
+    resp = requests.get(f"{API_BASE}/")
+    success = resp.status_code == 200
+    print_result(success, f"Status: {resp.status_code}")
+    if not success:
+        return False
+    
+    # Re-seed and test translate again
+    print("\n[B6-TRANSLATE] Final translate test via default Emergent path")
+    if not reseed_translate_fixture():
+        return False
+    
+    headers = {"Authorization": f"Bearer {TOKEN_TRANSLATE}"}
+    resp = requests.post(
+        f"{API_BASE}/projects/{PROJECT_ID}/translate-segments?target_language=km",
+        headers=headers,
+        timeout=120
+    )
+    
+    print(f"Status: {resp.status_code}")
+    if resp.status_code != 200:
+        print_result(False, f"Expected 200, got {resp.status_code}: {resp.text}")
+        return False
+    
+    data = resp.json()
+    segments = data.get("segments", [])
+    
+    # Check Khmer translations
+    all_khmer = True
+    for i, seg in enumerate(segments):
+        translated = seg.get("translated", "")
+        has_khmer = check_khmer_unicode(translated)
+        if not translated or not has_khmer:
+            all_khmer = False
+    
+    if not all_khmer:
+        print_result(False, "Some segments missing Khmer translation")
+        return False
+    
+    print_result(True, "Translation works via default Emergent path after cleanup")
+    
+    # Verify logs show Emergent path (not Direct Gemini)
+    time.sleep(2)
+    logs = get_backend_logs(100)
+    recent_logs = '\n'.join(logs.split('\n')[-50:])
+    
+    has_direct_gemini = "Direct Gemini" in recent_logs
+    if has_direct_gemini:
+        print_result(False, "Backend still using Direct Gemini after cleanup")
+        return False
+    
+    print_result(True, "Backend using Emergent path after cleanup (no 'Direct Gemini' in logs)")
+    
+    return True
 
 def main():
     print("="*80)
-    print("VoxCPM2 on user's Colab GPU - Backend Testing")
+    print("BACKEND TEST: Client-owned Gemini key (desktop mode)")
+    print("Testing make_llm_chat factory + DirectGeminiChat")
     print("="*80)
-    print(f"Base URL: {BASE_URL}")
-    print(f"API Base: {API_BASE}")
-    
-    # Check mock GPU server is running
-    print("\nChecking mock GPU server on 127.0.0.1:8799...")
-    try:
-        response = requests.get("http://127.0.0.1:8799/health", timeout=5)
-        if response.status_code == 200:
-            print(f"✅ Mock GPU server is running: {response.json()}")
-        else:
-            print(f"⚠️  Mock GPU server returned {response.status_code}")
-    except Exception as e:
-        print(f"❌ Mock GPU server not reachable: {e}")
-        print("Starting mock GPU server...")
-        subprocess.Popen(
-            ["nohup", "python", "/app/scripts/mock_gpu_server.py"],
-            stdout=open("/tmp/mock_gpu.log", "w"),
-            stderr=subprocess.STDOUT
-        )
-        time.sleep(2)
-        print("✅ Mock GPU server started")
     
     results = []
     
-    # Run tests
+    # Phase A: Default hosted path
     try:
-        results.append(("Test 1: Colab-first path", test_1_colab_first_path()))
+        result_a = test_phase_a_default_hosted_path()
+        results.append(("Phase A: Default Hosted Path", result_a))
     except Exception as e:
-        print(f"❌ TEST 1 FAILED: {e}")
-        results.append(("Test 1: Colab-first path", False))
+        print(f"\n❌ PHASE A EXCEPTION: {e}")
+        import traceback
+        traceback.print_exc()
+        results.append(("Phase A: Default Hosted Path", False))
     
+    # Phase B: Client's own Gemini key
     try:
-        results.append(("Test 2: Clone with reference", test_2_clone_with_reference()))
+        result_b = test_phase_b_client_gemini_key()
+        results.append(("Phase B: Client Gemini Key", result_b))
     except Exception as e:
-        print(f"❌ TEST 2 FAILED: {e}")
-        results.append(("Test 2: Clone with reference", False))
+        print(f"\n❌ PHASE B EXCEPTION: {e}")
+        import traceback
+        traceback.print_exc()
+        results.append(("Phase B: Client Gemini Key", False))
     
+    # Phase B Cleanup
     try:
-        results.append(("Test 3: Fallback path", test_3_fallback_path()))
+        result_cleanup = test_phase_b_cleanup()
+        results.append(("Phase B: Cleanup", result_cleanup))
     except Exception as e:
-        print(f"❌ TEST 3 FAILED: {e}")
-        results.append(("Test 3: Fallback path", False))
-    
-    try:
-        results.append(("Test 4: Auth", test_4_auth()))
-    except Exception as e:
-        print(f"❌ TEST 4 FAILED: {e}")
-        results.append(("Test 4: Auth", False))
-    
-    try:
-        results.append(("Test 5: Regression", test_5_regression()))
-    except Exception as e:
-        print(f"❌ TEST 5 FAILED: {e}")
-        results.append(("Test 5: Regression", False))
+        print(f"\n❌ CLEANUP EXCEPTION: {e}")
+        import traceback
+        traceback.print_exc()
+        results.append(("Phase B: Cleanup", False))
     
     # Summary
     print("\n" + "="*80)
     print("TEST SUMMARY")
     print("="*80)
-    for test_name, passed in results:
-        status = "✅ PASSED" if passed else "❌ FAILED"
-        print(f"{status}: {test_name}")
     
+    for name, result in results:
+        status = "✅ PASS" if result else "❌ FAIL"
+        print(f"{status}: {name}")
+    
+    passed = sum(1 for _, r in results if r)
     total = len(results)
-    passed = sum(1 for _, p in results if p)
-    print(f"\nTotal: {passed}/{total} tests passed")
+    print(f"\nTotal: {passed}/{total} passed")
     
     if passed == total:
-        print("\n🎉 ALL TESTS PASSED!")
+        print("\n🎉 ALL TESTS PASSED")
         return 0
     else:
-        print(f"\n⚠️  {total - passed} test(s) failed")
+        print("\n❌ SOME TESTS FAILED")
         return 1
-
 
 if __name__ == "__main__":
     sys.exit(main())

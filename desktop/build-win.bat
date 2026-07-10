@@ -29,16 +29,26 @@ if errorlevel 1 (echo ERROR: Failed to build frontend && exit /b 1)
 echo [4/6] Copying frontend build...
 xcopy /E /I /Y "%~dp0\..\frontend\build" "%~dp0\build"
 
-:: Step 5: Copy backend
-echo [5/6] Copying backend...
-xcopy /E /I /Y "%~dp0\..\backend" "%~dp0\backend" /EXCLUDE:%~dp0\exclude.txt
+:: Step 5: Copy backend (exclude list must exist BEFORE xcopy uses it)
+echo [5/7] Copying backend...
 echo venv> "%~dp0\exclude.txt"
 echo __pycache__>> "%~dp0\exclude.txt"
 echo tests>> "%~dp0\exclude.txt"
 echo .env>> "%~dp0\exclude.txt"
+xcopy /E /I /Y "%~dp0\..\backend" "%~dp0\backend" /EXCLUDE:%~dp0\exclude.txt
 
-:: Step 6: Build .exe
-echo [6/6] Building Windows .exe...
+:: Step 6: PROTECT CODE - compile backend .py to .pyc bytecode and remove sources
+:: Clients installing the .exe will only find compiled .pyc files, not readable
+:: Python source. (Note: bytecode is tied to the Python minor version - bundle
+:: the SAME Python version you build with.)
+echo [6/7] Compiling backend to bytecode (hides source code)...
+python -OO -m compileall -b -q "%~dp0\backend"
+if errorlevel 1 (echo ERROR: Bytecode compile failed && exit /b 1)
+for /r "%~dp0\backend" %%f in (*.py) do del "%%f"
+echo Backend source removed - only .pyc bytecode ships to clients.
+
+:: Step 7: Build .exe
+echo [7/7] Building Windows .exe...
 cd /d "%~dp0"
 call yarn dist-win
 if errorlevel 1 (echo ERROR: Failed to build .exe && exit /b 1)
