@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Plus, Spinner, VideoCamera, FilmStrip, Trash,
-  CopySimple, PencilSimple, SignOut, MicrophoneStage, Calendar, Clock, Wrench, GraphicsCard, Key
+  CopySimple, PencilSimple, SignOut, MicrophoneStage, Calendar, Clock, Wrench, GraphicsCard, Key, Books
 } from "@phosphor-icons/react";
 import { useAuth, ThemeToggle } from "./AuthContext";
 import { API } from "./constants";
@@ -150,6 +150,10 @@ const Dashboard = () => {
                 <Trash className="w-4 h-4" /> Clear All
               </button>
             )}
+            <button onClick={() => navigate("/voices")} data-testid="voices-btn"
+              className={`px-4 py-2.5 text-sm font-semibold rounded-sm transition-colors flex items-center gap-2 ${d?'bg-emerald-900/40 text-emerald-400 hover:bg-emerald-900/60 border border-emerald-800':'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'}`}>
+              <Books className="w-4 h-4" /> Voices
+            </button>
             <button onClick={() => navigate("/tools")} data-testid="tools-btn"
               className={`px-4 py-2.5 text-sm font-semibold rounded-sm transition-colors flex items-center gap-2 ${d?'bg-violet-900/40 text-violet-400 hover:bg-violet-900/60 border border-violet-800':'bg-violet-50 text-violet-600 hover:bg-violet-100 border border-violet-200'}`}>
               <Wrench className="w-4 h-4" /> Tools

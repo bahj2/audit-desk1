@@ -15,6 +15,7 @@ import { useAuth, ThemeToggle } from "./AuthContext";
 import { API, GENERATE_TIMEOUT_MS, AUTO_PROCESS_TIMEOUT_MS, PROGRESS_POLL_MS, OUTPUT_LANGUAGES } from "./constants";
 import { StepProgress, ProcessingOverlay } from "./EditorWidgets";
 import VoicePickerModal from "./VoicePickerModal";
+import { SaveToLibraryModal } from "./VoiceLibrary";
 import WaveformTimeline from "./WaveformTimeline";
 import SegmentPropertiesPanel from "./SegmentPropertiesPanel";
 
@@ -72,6 +73,7 @@ const Editor = () => {
   const [ytUrl, setYtUrl] = useState("");
   const [ytLoading, setYtLoading] = useState(null);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const [saveLibActor, setSaveLibActor] = useState(null);
   const [voicePickerActorId, setVoicePickerActorId] = useState(null);
   const [voicePickerScope, setVoicePickerScope] = useState("actor"); // "actor" | "segment"
   const [voicePickerSegmentIdx, setVoicePickerSegmentIdx] = useState(null);
@@ -3093,6 +3095,11 @@ const Editor = () => {
                                 className={`px-2 py-1 text-[9px] font-bold rounded-md border transition-colors ${d?'bg-cyan-900/30 border-cyan-700 text-cyan-300 hover:bg-cyan-900/50':'bg-cyan-50 border-cyan-200 text-cyan-700 hover:bg-cyan-100'}`}>
                                 Browse
                               </button>
+                              <button onClick={() => setSaveLibActor(actor)} data-testid={`actor-save-library-${actor.id}`}
+                                title="Save this actor's voice to the shared Voice Library"
+                                className={`px-2 py-1 text-[9px] font-bold rounded-md border transition-colors ${d?'bg-emerald-900/30 border-emerald-700 text-emerald-300 hover:bg-emerald-900/50':'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'}`}>
+                                + Library
+                              </button>
                             </div>
                           );
                         })()}
@@ -3442,6 +3449,8 @@ const Editor = () => {
         </div>
       )}
 
+      <SaveToLibraryModal open={!!saveLibActor} actor={saveLibActor} onClose={() => setSaveLibActor(null)}
+        projectId={projectId} token={token} isDark={d} />
       <VoicePickerModal
         open={voicePickerOpen}
         onClose={() => setVoicePickerOpen(false)}

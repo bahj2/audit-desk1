@@ -7007,6 +7007,222 @@ async def upload_voxcpm_reference(file: UploadFile = File(...), authorization: s
 
 
 
+
+# ── Voice Library (shared VoxCPM2 clone voices for ALL users) ──
+# Each entry is a short, clean reference clip (3–20 s) that any project's actor
+# can use as its VoxCPM2 clone voice. Saving requires the uploader to confirm
+# they have the voice owner's permission (stored with a timestamp).
+VOICE_LIBRARY_DIR = f"{APP_NAME}/voice_library"
+VOICE_LIBRARY_CATEGORIES = [
+    "hero", "heroine", "old_man", "old_woman", "boy", "girl",
+    "villain", "king_boss", "narrator", "other",
+]
+
+
+def _voice_lib_public(v: dict, user_id: str) -> dict:
+    out = {k: v.get(k) for k in ("voice_id", "name", "gender", "category", "source", "duration",
+                                  "owner_name", "created_at", "audio_path")}
+    out["is_owner"] = v.get("owner_user_id") == user_id
+    return out
+
+
+def _process_library_clip(src_path: str, start: float, end: float, clean_music: bool) -> tuple:
+    """Cut [start, end] (max 20 s) from any audio/video file, optionally remove
+    background music (Demucs), then mono 16 kHz + voice band-pass + loudnorm.
+    Returns (wav_bytes, duration_seconds)."""
+    tmp_dir = tempfile.mkdtemp(prefix="voicelib_")
+    try:
+        cut = os.path.join(tmp_dir, "cut.wav")
+        dur = max(0.0, (end - start)) if end and end > start else 15.0
+        dur = min(dur, 20.0)
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}", "-i", src_path,
+               "-t", f"{dur:.3f}", "-vn", "-ac", "2", "-ar", "44100", cut]
+        r = subprocess.run(cmd, capture_output=True, timeout=120)
+        if r.returncode != 0 or not os.path.exists(cut) or os.path.getsize(cut) < 2000:
+            raise HTTPException(status_code=400, detail="Could not read audio from this file. Please upload an audio or video file.")
+        work = cut
+        if clean_music:
+            try:
+                voc = extract_vocals_for_transcription(cut)
+                if voc and voc != cut and os.path.exists(voc):
+                    work = voc
+                    logger.info("Voice library: background music removed (Demucs)")
+            except Exception as e:
+                logger.warning(f"Voice library: music removal skipped ({e})")
+        final = os.path.join(tmp_dir, "final.wav")
+        r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", work, "-ac", "1", "-ar", "16000",
+                            "-af", "highpass=f=70,lowpass=f=8000,loudnorm=I=-23:LRA=7:TP=-2", final],
+                           capture_output=True, timeout=60)
+        if r.returncode != 0 or not os.path.exists(final):
+            raise HTTPException(status_code=500, detail="Audio processing failed")
+        with open(final, "rb") as f:
+            data = f.read()
+        real_dur = max(0.0, (len(data) - 44) / 32000.0)
+        if real_dur < 3.0:
+            raise HTTPException(status_code=400, detail="The voice clip must be at least 3 seconds long (5–10 s works best).")
+        return data, round(real_dur, 1)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _clip_gender(wav_path: str) -> str:
+    try:
+        segs = [{"start": 0.0, "end": 60.0, "speaker": "X", "gender": "unknown"}]
+        assign_gender_by_pitch(wav_path, segs)
+        g = segs[0].get("gender")
+        return g if g in ("male", "female") else "unknown"
+    except Exception:
+        return "unknown"
+
+
+async def _save_library_voice(user, data: bytes, duration: float, name: str, gender: str,
+                              category: str, source: str) -> dict:
+    voice_id = f"vl_{uuid.uuid4().hex[:12]}"
+    rel = f"{VOICE_LIBRARY_DIR}/{voice_id}.wav"
+    put_object(rel, data, "audio/wav")
+    if gender not in ("male", "female"):
+        gender = _clip_gender(os.path.join(str(LOCAL_STORAGE_DIR), rel))
+    now = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "voice_id": voice_id, "name": name, "gender": gender,
+        "category": category if category in VOICE_LIBRARY_CATEGORIES else "other",
+        "source": source, "duration": duration, "audio_path": rel,
+        "owner_user_id": user.user_id, "owner_name": user.name,
+        "consent_confirmed": True, "consent_at": now, "created_at": now,
+    }
+    await db.voice_library.insert_one(dict(doc))
+    logger.info(f"Voice library: '{name}' saved by {user.user_id} ({duration}s, {gender})")
+    return _voice_lib_public(doc, user.user_id)
+
+
+def _clean_voice_fields(name: str, source: str, consent) -> tuple:
+    if str(consent).lower() not in ("true", "1", "yes", "on"):
+        raise HTTPException(status_code=400, detail="Please confirm you have the voice owner's permission before saving.")
+    name = (name or "").strip()[:60]
+    if not name:
+        raise HTTPException(status_code=400, detail="Please give the voice a name.")
+    return name, (source or "").strip()[:60]
+
+
+@api_router.get("/voice-library")
+async def list_voice_library(authorization: str = Header(None)):
+    user = await get_current_user(authorization)
+    items = await db.voice_library.find({"deleted": {"$ne": True}}, {"_id": 0}).sort("created_at", -1).to_list(length=1000)
+    return {"voices": [_voice_lib_public(v, user.user_id) for v in items],
+            "categories": VOICE_LIBRARY_CATEGORIES}
+
+
+@api_router.post("/voice-library")
+async def add_voice_library(
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    gender: str = Form("auto"),
+    category: str = Form("other"),
+    source: str = Form(""),
+    start: float = Form(0.0),
+    end: float = Form(0.0),
+    clean_music: bool = Form(True),
+    consent: str = Form("false"),
+    authorization: str = Header(None),
+):
+    """Add a voice from an uploaded audio/video file (cut start→end, max 20 s)."""
+    user = await get_current_user(authorization)
+    name, source = _clean_voice_fields(name, source, consent)
+    _assert_disk_space()
+    tmp_dir = tempfile.mkdtemp(prefix="voicelib_up_")
+    try:
+        ext = (file.filename or "clip").rsplit(".", 1)[-1].lower()[:5] if "." in (file.filename or "") else "bin"
+        src = os.path.join(tmp_dir, f"src.{ext}")
+        size = 0
+        with open(src, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > 500 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail="File too large (max 500 MB)")
+                f.write(chunk)
+        loop = asyncio.get_event_loop()
+        data, dur = await loop.run_in_executor(
+            None, _ctx_run(lambda: _process_library_clip(src, float(start or 0), float(end or 0), bool(clean_music))))
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return await _save_library_voice(user, data, dur, name, gender, category, source)
+
+
+class VoiceFromActorRequest(BaseModel):
+    project_id: str
+    actor_id: str
+    name: str
+    gender: Optional[str] = "auto"
+    category: Optional[str] = "other"
+    source: Optional[str] = ""
+    consent: bool = False
+
+
+@api_router.post("/voice-library/from-actor")
+async def add_voice_library_from_actor(req: VoiceFromActorRequest, authorization: str = Header(None)):
+    """Save a detected actor's voice (from a dubbed episode) into the library.
+    Builds a clean 6–15 s reference from the actor's longest lines."""
+    user = await get_current_user(authorization)
+    name, source = _clean_voice_fields(req.name, req.source, req.consent)
+    project = await db.projects.find_one({"project_id": req.project_id, "user_id": user.user_id}, {"_id": 0})
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    actor = next((a for a in project.get("actors", []) if a.get("id") == req.actor_id), None)
+    if not actor:
+        raise HTTPException(status_code=404, detail="Actor not found")
+    if not project.get("original_file_path"):
+        raise HTTPException(status_code=400, detail="This project's video is no longer available. Please re-upload it first.")
+    # Always build a FRESH reference from this actor's own lines (ignore any custom ref)
+    tmp_actor = {k: v for k, v in actor.items() if k != "voxcpm_reference_audio"}
+    ref_abs = await ensure_actor_voxcpm_reference(project, tmp_actor, project.get("segments", []))
+    if actor.get("voxcpm_reference_audio"):
+        # ensure_* persists the fresh clip on the actor — keep the user's own choice
+        await db.projects.update_one(
+            {"project_id": req.project_id, "actors.id": req.actor_id},
+            {"$set": {"actors.$.voxcpm_reference_audio": actor["voxcpm_reference_audio"]}})
+    if not ref_abs or not os.path.exists(ref_abs):
+        raise HTTPException(status_code=400, detail="Could not extract this actor's voice (no usable lines found).")
+    with open(ref_abs, "rb") as f:
+        data = f.read()
+    dur = round(max(0.0, (len(data) - 44) / 32000.0), 1)
+    if dur < 3.0:
+        raise HTTPException(status_code=400, detail="This actor speaks too little (need at least 3 seconds).")
+    gender = req.gender if req.gender in ("male", "female") else (actor.get("gender") if actor.get("gender") in ("male", "female") else "auto")
+    return await _save_library_voice(user, data, dur, name, gender, req.category or "other", source)
+
+
+@api_router.get("/voice-library/{voice_id}/audio")
+async def get_voice_library_audio(voice_id: str, authorization: str = Header(None)):
+    await get_current_user(authorization)
+    v = await db.voice_library.find_one({"voice_id": voice_id}, {"_id": 0})
+    if not v:
+        raise HTTPException(status_code=404, detail="Voice not found")
+    try:
+        data, _ = get_object(v["audio_path"])
+    except Exception:
+        raise HTTPException(status_code=404, detail="Voice audio file missing")
+    return Response(content=data, media_type="audio/wav")
+
+
+@api_router.delete("/voice-library/{voice_id}")
+async def delete_voice_library(voice_id: str, authorization: str = Header(None)):
+    user = await get_current_user(authorization)
+    v = await db.voice_library.find_one({"voice_id": voice_id, "deleted": {"$ne": True}}, {"_id": 0})
+    if not v:
+        raise HTTPException(status_code=404, detail="Voice not found")
+    if v.get("owner_user_id") != user.user_id:
+        raise HTTPException(status_code=403, detail="Only the person who added this voice can delete it")
+    # SOFT delete: hide from the library but keep the clip on disk, so projects
+    # whose actors already use this voice keep working.
+    await db.voice_library.update_one(
+        {"voice_id": voice_id},
+        {"$set": {"deleted": True, "deleted_at": datetime.now(timezone.utc).isoformat()}})
+    return {"status": "deleted"}
+
+
 class KiriLoginRequest(BaseModel):
     email: str
     password: str

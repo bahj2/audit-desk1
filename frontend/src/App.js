@@ -7,6 +7,7 @@ import Dashboard from "./components/Dashboard";
 import Editor from "./components/Editor";
 import SharedProject from "./components/SharedProject";
 import ToolsPage from "./components/ToolsPage";
+import VoiceLibrary from "./components/VoiceLibrary";
 
 function AppRouter() {
   const location = useLocation();
@@ -30,6 +31,11 @@ function AppRouter() {
       <Route path="/tools" element={
         <ProtectedRoute>
           <ToolsPage />
+        </ProtectedRoute>
+      } />
+      <Route path="/voices" element={
+        <ProtectedRoute>
+          <VoiceLibrary />
         </ProtectedRoute>
       } />
       <Route path="/shared/:shareToken" element={<SharedProject />} />
