@@ -6612,13 +6612,72 @@ async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: li
     return abs_path
 
 
+_voxcpm_hf_client = None
+
+
+def _get_voxcpm_hf_client(fresh: bool = False):
+    """Cached gradio Client for openbmb/VoxCPM-Demo — reusing it skips the
+    Space-config handshake on every line (faster per-segment generation)."""
+    global _voxcpm_hf_client
+    if fresh or _voxcpm_hf_client is None:
+        from gradio_client import Client as GradioClient
+        _voxcpm_hf_client = (GradioClient("openbmb/VoxCPM-Demo", verbose=False, token=HF_TOKEN)
+                             if HF_TOKEN else GradioClient("openbmb/VoxCPM-Demo", verbose=False))
+    return _voxcpm_hf_client
+
+
 async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_audio_path: str = None, cfg_value: float = 2.0) -> bytes:
     """Generate speech using VoxCPM2.
-    1) PREFERRED: the user's own Colab GPU helper (/voxcpm endpoint — real openbmb/VoxCPM2 2B,
-       no quota, no queue). The updated notebook installs `voxcpm` and preloads the model.
-    2) FALLBACK: openbmb/VoxCPM-Demo HuggingFace Space (ZeroGPU — quota-limited, often errors).
-    Returns WAV bytes (48kHz)."""
-    # ── 1) User's Colab GPU (/voxcpm) — try first ──
+    1) PRIMARY: openbmb/VoxCPM-Demo HuggingFace Space (cached client, fast retries;
+       quota / queue-full errors skip straight to the backup).
+    2) BACKUP: the user's own Colab GPU /voxcpm endpoint — only if their notebook
+       still serves it (the current notebook does NOT ship VoxCPM2; a 404 is skipped fast).
+    Returns audio bytes (WAV/MP3)."""
+    from gradio_client import handle_file
+    loop = asyncio.get_event_loop()
+    has_ref = bool(reference_audio_path and os.path.exists(reference_audio_path))
+    ref_input = handle_file(reference_audio_path) if has_ref else None
+
+    # ── 1) HF Space demo — primary ──
+    last_err = ""
+    for attempt in range(2):
+        # Attempt 0: denoise=True only when a reference is given; retry with denoise=False.
+        denoise_flag = has_ref and attempt == 0
+        try:
+            def _predict(fresh=(attempt > 0)):
+                client = _get_voxcpm_hf_client(fresh=fresh)
+                return client.predict(
+                    text_input=text,
+                    control_instruction=control_instruction or "",
+                    reference_wav_path_input=ref_input,
+                    use_prompt_text=False,
+                    prompt_text_input="",
+                    cfg_value_input=cfg_value,
+                    do_normalize=False,
+                    denoise=denoise_flag,
+                    api_name="/generate",
+                )
+            result = await loop.run_in_executor(None, _predict)
+            if isinstance(result, str) and os.path.exists(result):
+                with open(result, "rb") as f:
+                    audio_bytes = f.read()
+                try:
+                    os.unlink(result)
+                except Exception:
+                    pass
+                logger.info(f"VoxCPM2 (HF demo, denoise={denoise_flag}) generated {len(audio_bytes)} bytes for: {text[:50]}...")
+                return audio_bytes
+            raise Exception(f"VoxCPM2 returned unexpected result: {result}")
+        except Exception as e:
+            last_err = str(e)[:200]
+            logger.warning(f"VoxCPM2 HF demo attempt {attempt+1}/2 (denoise={denoise_flag}) failed: {last_err}")
+            low = last_err.lower()
+            if "quota" in low or "exceeded your pro" in low or "queue" in low:
+                break  # busy / out of quota — retrying won't help, go to backup now
+            if attempt == 0:
+                await asyncio.sleep(1)
+
+    # ── 2) User's Colab GPU (/voxcpm) — backup ──
     _gpu_url, _gpu_secret = _resolve_colab()
     if _gpu_url:
         try:
@@ -6628,16 +6687,9 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
                 headers = {"ngrok-skip-browser-warning": "1"}
                 if _gpu_secret:
                     headers["X-Voxidub-Secret"] = _gpu_secret
-                data = {
-                    "text": text,
-                    "control": control_instruction or "",
-                    "cfg_value": str(cfg_value),
-                }
-                fh = None
-                files = None
-                if reference_audio_path and os.path.exists(reference_audio_path):
-                    fh = open(reference_audio_path, "rb")
-                    files = {"reference": (os.path.basename(reference_audio_path), fh, "application/octet-stream")}
+                data = {"text": text, "control": control_instruction or "", "cfg_value": str(cfg_value)}
+                fh = open(reference_audio_path, "rb") if has_ref else None
+                files = {"reference": (os.path.basename(reference_audio_path), fh, "application/octet-stream")} if fh else None
                 try:
                     return _rq.post(f"{_gpu_url}/voxcpm", data=data, files=files, headers=headers, timeout=300)
                 finally:
@@ -6647,72 +6699,23 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
                         except Exception:
                             pass
 
-            loop = asyncio.get_event_loop()
             r = await loop.run_in_executor(None, _call_colab_voxcpm)
             if r.status_code == 200 and r.content and len(r.content) > 1000 and r.content[:4] == b"RIFF":
-                logger.info(f"VoxCPM2 (Colab GPU, {r.headers.get('X-Voxidub-Seconds', '?')}s) generated {len(r.content)} bytes for: {text[:50]}...")
+                logger.info(f"VoxCPM2 (Colab GPU backup, {r.headers.get('X-Voxidub-Seconds', '?')}s) generated {len(r.content)} bytes for: {text[:50]}...")
                 return r.content
-            if r.status_code == 404:
-                logger.info("Colab GPU has no /voxcpm endpoint (old notebook — re-download & re-run it) — falling back to HF Space demo")
-            else:
-                logger.warning(f"Colab GPU /voxcpm returned {r.status_code}: {r.text[:150]} — falling back to HF Space demo")
+            logger.info(f"Colab GPU /voxcpm backup not available ({r.status_code})")
         except Exception as e:
-            logger.warning(f"Colab GPU /voxcpm unreachable ({str(e)[:120]}) — falling back to HF Space demo")
+            logger.info(f"Colab GPU /voxcpm backup unreachable ({str(e)[:120]})")
 
-    # ── 2) openbmb/VoxCPM-Demo HuggingFace Space — fallback voice-clone backend ──
-    from gradio_client import Client as GradioClient, handle_file
-    ref_input = handle_file(reference_audio_path) if reference_audio_path and os.path.exists(reference_audio_path) else None
-
-    last_err = ""
-    # Try denoise=True first (best quality on noisy refs); if the Space's
-    # internal enhancer rejects the clip, retry with denoise=False on the
-    # next attempt so a clean, already-noiseless reference still works.
-    for attempt in range(3):
-        # Attempt 0: denoise=True (only if ref provided). Attempts 1,2: denoise=False.
-        denoise_flag = bool(reference_audio_path) and attempt == 0
-        try:
-            client = GradioClient("openbmb/VoxCPM-Demo", verbose=False, token=HF_TOKEN) if HF_TOKEN else GradioClient("openbmb/VoxCPM-Demo", verbose=False)
-            result = client.predict(
-                text_input=text,
-                control_instruction=control_instruction or "",
-                reference_wav_path_input=ref_input,
-                use_prompt_text=False,
-                prompt_text_input="",
-                cfg_value_input=cfg_value,
-                do_normalize=False,
-                denoise=denoise_flag,
-                api_name="/generate"
-            )
-            if isinstance(result, str) and os.path.exists(result):
-                with open(result, "rb") as f:
-                    audio_bytes = f.read()
-                try:
-                    os.unlink(result)
-                except Exception:
-                    pass
-                logger.info(f"VoxCPM2 (HF Space, denoise={denoise_flag}) generated {len(audio_bytes)} bytes for: {text[:50]}...")
-                return audio_bytes
-            raise Exception(f"VoxCPM2 returned unexpected result: {result}")
-        except Exception as e:
-            last_err = str(e)[:200]
-            logger.warning(f"VoxCPM2 HF attempt {attempt+1}/3 (denoise={denoise_flag}) failed: {last_err}")
-            if attempt < 2:
-                await asyncio.sleep(3 + attempt * 5)
-    # Friendly message for ZeroGPU quota exhaustion
-    quota_exhausted = ("ZeroGPU quota" in last_err) or ("exceeded your Pro" in last_err)
-    if quota_exhausted:
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                "VoxCPM2 daily quota exhausted on HuggingFace ZeroGPU (openbmb/VoxCPM-Demo). "
-                "Please retry in ~24h or add ZeroGPU credits at huggingface.co/settings/billing. "
-                f"Raw: {last_err}"
-            ),
-        )
+    low = last_err.lower()
+    if "quota" in low or "exceeded your pro" in low:
+        raise HTTPException(status_code=429, detail=(
+            "VoxCPM2 demo daily quota is used up on HuggingFace. Please try again later "
+            "or pick another voice for this line."
+        ))
     raise HTTPException(status_code=502, detail=(
-        "VoxCPM2 failed on both your Colab GPU and the HuggingFace demo Space. "
-        "Best fix: re-download the updated Colab notebook (it now includes VoxCPM2) and Run all — "
-        f"cloning will then run on YOUR GPU with no quota. HF Space error: {last_err}"
+        "VoxCPM2 demo is busy right now. Please try again in a minute or pick another voice. "
+        f"Details: {last_err}"
     ))
 
 

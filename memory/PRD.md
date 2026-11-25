@@ -186,3 +186,8 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] User re-added HF_TOKEN, COLAB_GPU_URL, COLAB_GPU_SECRET (secure card). User wants NO cloud storage (GCS left disabled, Storage local).
 - [x] pyannote diarization VERIFIED on Colab T4: 3-speaker clip -> 3 speakers correct (repeat speaker re-identified), 2.3s; full upload->transcribe-segments pipeline OK (Demucs on Colab 4.1s + pyannote + gender).
 - [x] BUG FIX: Edge TTS returned 403 (Microsoft token change) on edge-tts 7.2.8 -> upgraded to 7.3.1 (requirements.txt), Khmer TTS verified.
+
+### Session 2026-11-25b (VoxCPM2: demo first, Colab removed):
+- [x] User choice: "Demo first, Colab as backup" + "remove VoxCPM2 from Colab notebook". synthesize_voxcpm() now: HF openbmb/VoxCPM-Demo PRIMARY (cached gradio Client `_get_voxcpm_hf_client`, run in executor, 2 attempts w/ 1s gap, quota/queue errors skip retries) -> Colab /voxcpm BACKUP (kept in code; 404 once notebook re-run) -> friendly 429/502.
+- [x] Both notebooks (colab/ private + frontend/public sanitized) now 7 cells: removed `pip install voxcpm`, VoxCPM2 preload cell (~5GB), /voxcpm endpoint, /health voxcpm field. Endpoints: /health, /separate, /diarize.
+- [x] Verified: /api/voxcpm-preview 200 in ~5s/line via demo (Colab was 9.3s); forced demo failure -> Colab backup 200 (old notebook still running).
