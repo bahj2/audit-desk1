@@ -241,6 +241,17 @@ const Editor = () => {
     finally { setProcessingMsg(null); }
   };
 
+  // Speaker count hint for pyannote diarization (0 = auto-detect). Saved on the
+  // project and used by the next Transcribe / Auto Process run.
+  const saveNumSpeakers = async (n) => {
+    const val = parseInt(n, 10) || 0;
+    setProject(p => (p ? { ...p, num_speakers: val } : p));
+    try {
+      await axios.patch(`${API}/projects/${projectId}`, { num_speakers: val }, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success(val ? `Speakers set to ${val}` : "Speakers: auto-detect");
+    } catch { toast.error("Could not save speaker count"); }
+  };
+
   const transcribe = async () => {
     setProcessingMsg("Detecting speakers & extracting text...");
     try {
@@ -2188,6 +2199,27 @@ const Editor = () => {
                 </button>
               )}
             </div>
+
+            {project?.original_filename && (
+              <div data-testid="num-speakers-control">
+                <label className={`text-[10px] uppercase font-medium tracking-[0.14em] mb-1.5 block ${d?'text-zinc-500':'text-zinc-400'}`}>
+                  How many speakers? <span className="normal-case tracking-normal">· ចំនួនតួអង្គ</span>
+                </label>
+                <select
+                  value={project?.num_speakers || 0}
+                  onChange={(e) => saveNumSpeakers(e.target.value)}
+                  disabled={!!processingMsg}
+                  data-testid="num-speakers-select"
+                  className={`w-full px-2.5 py-2 text-xs rounded-md border outline-none focus:ring-1 focus:ring-zinc-400 ${d?'bg-zinc-800 border-zinc-700 text-white':'bg-white border-black/10 text-zinc-900'}`}
+                >
+                  <option value={0}>Auto-detect (ស្វ័យប្រវត្តិ)</option>
+                  {Array.from({ length: 10 }, (_, i) => i + 1).map(n => (
+                    <option key={n} value={n}>{n} {n === 1 ? 'speaker' : 'speakers'} ({n} នាក់)</option>
+                  ))}
+                </select>
+                <p className={`text-[9px] mt-1 ${d?'text-zinc-600':'text-zinc-400'}`}>Set the exact number for more accurate speaker detection. Applies on the next detect.</p>
+              </div>
+            )}
 
             {project?.original_filename && !audioUrl && (
               <button onClick={autoProcess} disabled={!!processingMsg} data-testid="auto-process-btn"

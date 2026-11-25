@@ -6,7 +6,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import List, Optional
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -71,6 +71,18 @@ COLAB_GPU_SECRET = os.environ.get("COLAB_GPU_SECRET", "") or None
 # context (see _ctx_run helper) to carry this value across the thread boundary.
 import contextvars as _ctxvars
 _user_colab_ctx = _ctxvars.ContextVar("user_colab", default=None)
+# Per-request diarization options (e.g. {"num_speakers": 3}). 0/None = auto-detect.
+_diar_opts_ctx = _ctxvars.ContextVar("diar_opts", default=None)
+
+
+def _diar_num_speakers():
+    """Fixed speaker count for this request's diarization, or None for auto."""
+    opts = _diar_opts_ctx.get() or {}
+    try:
+        n = int(opts.get("num_speakers") or 0)
+    except Exception:
+        n = 0
+    return n if 1 <= n <= 20 else None
 
 def _set_user_colab(url: str, secret: str):
     """Store the requesting user's Colab config for the current async context."""
@@ -1042,14 +1054,19 @@ def _diarize_turns_colab(audio_path: str):
     try:
         import requests, time as _t, concurrent.futures
         t0 = _t.time()
+        _n_spk = _diar_num_speakers()
 
         def _call():
             with open(audio_path, "rb") as fh:
                 headers = {"ngrok-skip-browser-warning": "1"}
                 if _gpu_secret:
                     headers["X-Voxidub-Secret"] = _gpu_secret
+                params = {"exclusive": "true"}
+                if _n_spk:
+                    params["num_speakers"] = str(_n_spk)
                 return requests.post(
                     f"{_gpu_url}/diarize",
+                    params=params,
                     files={"file": (os.path.basename(audio_path), fh, "application/octet-stream")},
                     headers=headers,
                     timeout=600,
@@ -1061,7 +1078,7 @@ def _diarize_turns_colab(audio_path: str):
             data = r.json()
             turns = [(float(t["start"]), float(t["end"]), str(t["speaker"])) for t in data.get("turns", [])]
             if turns:
-                logger.info(f"pyannote diarization (Colab GPU): {len(turns)} turns in {_t.time()-t0:.1f}s wall, {data.get('seconds','?')}s GPU")
+                logger.info(f"pyannote diarization (Colab GPU, mode={data.get('mode', 'regular')}, num_speakers={_n_spk or 'auto'}): {len(turns)} turns in {_t.time()-t0:.1f}s wall, {data.get('seconds','?')}s GPU")
                 return turns
             logger.info("Colab /diarize returned 0 turns — using local pyannote")
         else:
@@ -1086,8 +1103,11 @@ def _diarize_turns_local(audio_path: str):
     wav_np, sr = sf.read(audio_path)
     wav = _torch.from_numpy(wav_np).float()
     wav = wav.unsqueeze(0) if wav.ndim == 1 else wav.T  # (channel, time)
-    diar_out = pipeline({"waveform": wav, "sample_rate": sr})
-    annotation = getattr(diar_out, "speaker_diarization", diar_out)
+    _n_spk = _diar_num_speakers()
+    kwargs = {"num_speakers": _n_spk} if _n_spk else {}
+    diar_out = pipeline({"waveform": wav, "sample_rate": sr}, **kwargs)
+    # Exclusive diarization = one speaker at a time -> cleaner line-to-speaker mapping
+    annotation = getattr(diar_out, "exclusive_speaker_diarization", None) or getattr(diar_out, "speaker_diarization", diar_out)
     return [(t.start, t.end, spk) for t, _, spk in annotation.itertracks(yield_label=True)]
 
 
@@ -1975,6 +1995,7 @@ class ProjectUpdate(BaseModel):
     male_voice: Optional[str] = None
     segments: Optional[List[dict]] = None
     actors: Optional[List[dict]] = None
+    num_speakers: Optional[int] = Field(default=None, ge=0, le=20)  # 0 = auto-detect
 
 class TranslateRequest(BaseModel):
     chinese_text: str
@@ -3108,6 +3129,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
         {"project_id": project_id},
         {"$set": {"status": "transcribing", "updated_at": datetime.now(timezone.utc).isoformat()}}
     )
+    _diar_opts_ctx.set({"num_speakers": project.get("num_speakers") or 0})
 
     try:
         file_data, _ = get_object(project["original_file_path"])
@@ -3159,8 +3181,13 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
             # same-speaker neighbours so a 2-person exchange keeps 2 voices
             # (fixes "2 people but 1 voice"). Falls back to the old speaker-blind
             # merge + SpeechBrain if diarization is unavailable.
+            # Diarize on the Demucs-cleaned VOCALS (no music/sfx) when available —
+            # background music otherwise confuses speaker clustering.
+            diar_audio_path = whisper_audio_path if os.path.exists(whisper_audio_path) else audio_path
+            if diar_audio_path != audio_path:
+                logger.info("Diarizing on Demucs-cleaned vocals")
             segments = await asyncio.get_event_loop().run_in_executor(
-                None, _ctx_run(lambda: build_segments_speaker_aware(audio_path, raw_segments))
+                None, _ctx_run(lambda: build_segments_speaker_aware(diar_audio_path, raw_segments))
             )
 
             if segments is None:
@@ -3181,7 +3208,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
                 if segments:
                     try:
                         segments = await asyncio.get_event_loop().run_in_executor(
-                            None, _ctx_run(lambda: detect_speakers(audio_path, segments))
+                            None, _ctx_run(lambda: detect_speakers(diar_audio_path, segments))
                         )
                     except Exception as e:
                         logger.warning(f"Speaker detection failed, using fallback: {e}")

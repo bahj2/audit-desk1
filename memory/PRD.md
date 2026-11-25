@@ -191,3 +191,10 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] User choice: "Demo first, Colab as backup" + "remove VoxCPM2 from Colab notebook". synthesize_voxcpm() now: HF openbmb/VoxCPM-Demo PRIMARY (cached gradio Client `_get_voxcpm_hf_client`, run in executor, 2 attempts w/ 1s gap, quota/queue errors skip retries) -> Colab /voxcpm BACKUP (kept in code; 404 once notebook re-run) -> friendly 429/502.
 - [x] Both notebooks (colab/ private + frontend/public sanitized) now 7 cells: removed `pip install voxcpm`, VoxCPM2 preload cell (~5GB), /voxcpm endpoint, /health voxcpm field. Endpoints: /health, /separate, /diarize.
 - [x] Verified: /api/voxcpm-preview 200 in ~5s/line via demo (Colab was 9.3s); forced demo failure -> Colab backup 200 (old notebook still running).
+
+### Session 2026-11-25c (Diarization accuracy: A+B+C):
+- [x] A: transcribe-segments now diarizes (and pitch-genders) on the Demucs-cleaned VOCALS (whisper_audio_path) instead of raw mixed audio; falls back to raw if no vocals.
+- [x] B: exclusive diarization (one speaker at a time) — Colab /diarize gets ?exclusive=true; local pipeline uses exclusive_speaker_diarization. Notebook /diarize returns `mode`.
+- [x] C: per-project `num_speakers` (0=auto, 1..20; ProjectUpdate Field ge0 le20 → 422 on 99). Passed via _diar_opts_ctx contextvar → Colab ?num_speakers=N / local pipeline(num_speakers=N). Editor sidebar select "How many speakers? · ចំនួនតួអង្គ" (data-testid num-speakers-select), PATCHes project.
+- [x] Verified real pyannote 4.0.4 community-1: exclusive attr present; num_speakers=2/3 forces count. E2E: PATCH saves, upload+transcribe uses vocals + sends num_speakers. UI select verified via screenshot.
+- [!] USER ACTION: re-run updated Colab notebook — the running OLD notebook ignores exclusive/num_speakers (logs show mode=regular).
