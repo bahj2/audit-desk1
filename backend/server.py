@@ -992,30 +992,46 @@ def assign_gender_by_pitch(audio_path: str, segments: list) -> list:
             seg.setdefault("voice", "sophea")
         return segments
 
-    pitches = []
-    for seg in segments:
-        chunk = all_samples[int(seg["start"] * sr):int(seg["end"] * sr)]
-        frame_len = len(chunk)
-        if frame_len < int(sr * 0.1):
-            pitches.append(None); continue
-        min_lag = int(sr / 300); max_lag = min(int(sr / 70), frame_len - 1)
-        if min_lag >= max_lag:
-            pitches.append(None); continue
-        chunk_norm = chunk - np.mean(chunk)
-        energy = np.sum(chunk_norm ** 2)
-        if energy < 1e-6:
-            pitches.append(None); continue
-        best_lag, best_corr = min_lag, -1
-        for lag in range(min_lag, max_lag):
-            corr = np.sum(chunk_norm[:frame_len - lag] * chunk_norm[lag:]) / energy
-            if corr > best_corr:
-                best_corr = corr; best_lag = lag
-        pitches.append(sr / best_lag if best_corr > 0.3 else None)
+    # FRAME-WISE F0: 40ms frames / 20ms hop, normalized autocorrelation; only
+    # clearly voiced frames count. A single autocorrelation over a whole multi-
+    # second line is dominated by noise/silence and misreads women as men.
+    frame = int(sr * 0.04)
+    hop = int(sr * 0.02)
+    min_lag = max(1, int(sr / 350))
+    max_lag = int(sr / 70)
+    nfft = 1 << (2 * frame - 1).bit_length()
+    global_rms = float(np.sqrt(np.mean(all_samples ** 2))) if len(all_samples) else 0.0
+
+    def _seg_frame_pitches(chunk):
+        out = []
+        if len(chunk) < frame:
+            return out
+        n_frames = 1 + (len(chunk) - frame) // hop
+        idx = np.arange(frame)[None, :] + hop * np.arange(n_frames)[:, None]
+        frames = chunk[idx]
+        frames = frames - frames.mean(axis=1, keepdims=True)
+        rms = np.sqrt(np.mean(frames ** 2, axis=1))
+        keep = rms > max(1e-4, 0.3 * global_rms)
+        if not np.any(keep):
+            return out
+        frames = frames[keep] * np.hanning(frame)[None, :]
+        spec = np.fft.rfft(frames, n=nfft, axis=1)
+        ac = np.fft.irfft(np.abs(spec) ** 2, n=nfft, axis=1)[:, :max_lag + 1]
+        ac0 = ac[:, :1] + 1e-12
+        acn = ac / ac0
+        seg_ac = acn[:, min_lag:max_lag + 1]
+        best = np.argmax(seg_ac, axis=1)
+        best_val = seg_ac[np.arange(len(best)), best]
+        lags = best + min_lag
+        voiced = best_val > 0.45
+        return [float(sr / l) for l, v in zip(lags, voiced) if v]
 
     speaker_pitches = {}
-    for i, seg in enumerate(segments):
-        if pitches[i] is not None:
-            speaker_pitches.setdefault(seg["speaker"], []).append(pitches[i])
+    for seg in segments:
+        chunk = all_samples[int(seg["start"] * sr):int(seg["end"] * sr)]
+        fp = _seg_frame_pitches(chunk)
+        if fp:
+            speaker_pitches.setdefault(seg["speaker"], []).extend(fp)
 
     speaker_gender, speaker_pitch_info = {}, {}
     for spk, plist in speaker_pitches.items():
@@ -1212,22 +1228,161 @@ def _dominant_speaker(s, e, turns):
     return best_spk
 
 
-def merge_whisper_segments_speaker_aware(raw_segments: list, turns: list) -> list:
+def _as_dict(o):
+    if isinstance(o, dict):
+        return o
+    if hasattr(o, "model_dump"):
+        return o.model_dump()
+    return {k: getattr(o, k, None) for k in ("start", "end", "text", "word")}
+
+
+def _speaker_at(ws, we, turns, max_gap: float = 0.6):
+    """Speaker whose diarization turns overlap the word [ws, we] the most
+    (zero-length / tiny turns can't win on a mere midpoint touch). If nothing
+    overlaps, the nearest turn within max_gap seconds, else None."""
+    ov = {}
+    for st, en, spk in turns:
+        o = min(we, en) - max(ws, st)
+        if o > 0:
+            ov[spk] = ov.get(spk, 0.0) + o
+    if ov:
+        return max(ov, key=ov.get)
+    t = (ws + we) / 2
+    best, best_d = None, max_gap
+    for st, en, spk in turns:
+        d = st - t if t < st else t - en
+        if d < best_d:
+            best, best_d = spk, d
+    return best
+
+
+def split_segments_by_word_speakers(raw_segments: list, words: list, turns: list) -> list:
+    """WORD-LEVEL speaker assignment. Whisper's segment timestamps can drift by
+    several seconds in fast dialogue, so we (1) give every word the diarized
+    speaker at its midpoint, (2) smooth out 1-word blips, (3) split a segment
+    wherever the speaker changes and tighten its start/end to its real words.
+    Returns [{start, end, text, spk}]."""
+    words = [_as_dict(w) for w in (words or [])]
+    words = [w for w in words if w.get("start") is not None and w.get("end") is not None and (w.get("word") or "").strip()]
+    out = []
+    wi = 0
+    segs = [_as_dict(x) for x in raw_segments]
+    segs = [x for x in segs if (x.get("text") or "").strip()]
+    for si, seg in enumerate(segs):
+        text = (seg.get("text") or "").strip()
+        s, e = float(seg.get("start") or 0), float(seg.get("end") or 0)
+        # never take words that belong to the NEXT Whisper line
+        upper = e + 0.3
+        if si + 1 < len(segs):
+            upper = min(upper, float(segs[si + 1].get("start") or upper))
+        # words belonging to this segment (by midpoint), consumed in order
+        while wi < len(words) and (words[wi]["start"] + words[wi]["end"]) / 2 < s - 0.3:
+            wi += 1
+        ws = []
+        j = wi
+        while j < len(words) and (words[j]["start"] + words[j]["end"]) / 2 <= upper:
+            ws.append(words[j])
+            j += 1
+        wi = j
+        if not ws:
+            out.append({"start": s, "end": e, "text": text, "spk": _dominant_speaker(s, e, turns)})
+            continue
+        spks = [_speaker_at(w["start"], w["end"], turns) for w in ws]
+        # fill unknowns from neighbours
+        for k in range(len(spks)):
+            if spks[k] is None:
+                spks[k] = next((x for x in spks[k:] if x is not None), None) or (spks[k - 1] if k else None)
+        # group into runs
+        runs = []
+        for w, sp in zip(ws, spks):
+            if runs and runs[-1]["spk"] == sp:
+                runs[-1]["words"].append(w)
+            else:
+                runs.append({"spk": sp, "words": [w]})
+        handed_back = False
+        # A short leading run that matches the PREVIOUS line's speaker is a word
+        # Whisper put in the wrong segment (e.g. a trailing particle like "吗") —
+        # hand it back to the previous line instead of starting a new one.
+        if len(runs) > 1 and out and out[-1]["spk"] == runs[0]["spk"]:
+            r0 = runs[0]
+            if ((len(r0["words"]) < 2 or (r0["words"][-1]["end"] - r0["words"][0]["start"]) < 0.5)
+                    and r0["words"][0]["start"] - out[-1]["end"] < 0.25):
+                sp_prev = " " in out[-1]["text"]
+                out[-1]["text"] = (out[-1]["text"] + (" " if sp_prev else "") +
+                                   (" " if sp_prev else "").join((w["word"] or "").strip() for w in r0["words"])).strip()
+                out[-1]["end"] = max(out[-1]["end"], r0["words"][-1]["end"])
+                runs.pop(0)
+                handed_back = True
+        # smooth blips: a run of <3 words or <1.0s joins its longer neighbour
+        # (only a substantial change of voice splits a Whisper line in two)
+        changed = True
+        while changed and len(runs) > 1:
+            changed = False
+            # handle the SMALLEST offending run first so the line keeps its main voice
+            order = sorted(range(len(runs)), key=lambda q: (len(runs[q]["words"]), runs[q]["words"][-1]["end"] - runs[q]["words"][0]["start"]))
+            for k in order:
+                r = runs[k]
+                dur = r["words"][-1]["end"] - r["words"][0]["start"]
+                if len(r["words"]) < 3 or dur < 1.0:
+                    if k == 0:
+                        nb = 1
+                    elif k == len(runs) - 1:
+                        nb = k - 1
+                    else:
+                        nb = k - 1 if len(runs[k - 1]["words"]) >= len(runs[k + 1]["words"]) else k + 1
+                    if nb < k:
+                        runs[nb]["words"].extend(r["words"])
+                    else:
+                        runs[nb]["words"] = r["words"] + runs[nb]["words"]
+                    runs.pop(k)
+                    # merge now-adjacent same-speaker runs
+                    m = []
+                    for rr in runs:
+                        if m and m[-1]["spk"] == rr["spk"]:
+                            m[-1]["words"].extend(rr["words"])
+                        else:
+                            m.append(rr)
+                    runs = m
+                    changed = True
+                    break
+        spaced = " " in text.strip()
+        if len(runs) == 1 and not handed_back:
+            r = runs[0]
+            out.append({"start": r["words"][0]["start"], "end": r["words"][-1]["end"], "text": text, "spk": r["spk"]})
+        else:
+            for r in runs:
+                piece = (" " if spaced else "").join((w["word"] or "").strip() for w in r["words"]).strip()
+                if piece:
+                    out.append({"start": r["words"][0]["start"], "end": r["words"][-1]["end"], "text": piece, "spk": r["spk"]})
+    return out
+
+
+def merge_whisper_segments_speaker_aware(raw_segments: list, turns: list, words: list = None) -> list:
     """Like merge_whisper_segments, but SPEAKER-AWARE: assigns each raw Whisper
     line its dominant diarized speaker first, then only merges neighbouring lines
     that share the SAME speaker. This stops a quick 2-person exchange from being
     glued into one segment (which would then be voiced by a single actor)."""
     cleaned = []
     dropped = 0
-    for seg in raw_segments:
+    if words:
+        pieces = split_segments_by_word_speakers(raw_segments, words, turns)
+        logger.info(f"merge(speaker-aware): word-level speaker split {len(raw_segments)} raw -> {len(pieces)} pieces")
+    else:
+        pieces = []
+        for seg in raw_segments:
+            seg = _as_dict(seg)
+            text = (seg.get('text') or '').strip()
+            s, e = seg.get('start', 0), seg.get('end', 0)
+            pieces.append({"start": s, "end": e, "text": text, "spk": _dominant_speaker(s, e, turns)})
+    for seg in pieces:
         text = (seg.get('text') or '').strip()
         if not text:
             continue
         if is_whisper_hallucination(text):
             dropped += 1
+            logger.info(f"merge(speaker-aware): dropped as hallucination [{seg.get('start', 0):.1f}-{seg.get('end', 0):.1f}]: {text[:60]}")
             continue
-        s, e = seg.get('start', 0), seg.get('end', 0)
-        cleaned.append({"start": s, "end": e, "text": text, "spk": _dominant_speaker(s, e, turns)})
+        cleaned.append(seg)
     if dropped:
         logger.info(f"merge(speaker-aware): dropped {dropped} hallucinated segments")
 
@@ -1248,6 +1403,10 @@ def merge_whisper_segments_speaker_aware(raw_segments: list, turns: list) -> lis
             current = dict(seg)
     if current:
         merged.append(current)
+    # No overlaps between consecutive lines (word times can overlap slightly)
+    for a, b in zip(merged, merged[1:]):
+        if b["start"] < a["end"] and b["start"] > a["start"]:
+            a["end"] = b["start"]
 
     # Map raw pyannote labels -> SPEAKER_00, SPEAKER_01 ... by first appearance
     label_map = {}
@@ -1263,14 +1422,14 @@ def merge_whisper_segments_speaker_aware(raw_segments: list, turns: list) -> lis
     return merged
 
 
-def build_segments_speaker_aware(audio_path: str, raw_segments: list, alt_audio_path: str = None):
+def build_segments_speaker_aware(audio_path: str, raw_segments: list, alt_audio_path: str = None, words: list = None):
     """Diarize FIRST, then merge only same-speaker neighbours so 2-person
     exchanges keep 2 voices. Returns a ready segments list (speaker + gender
     assigned) or None if diarization is unavailable (caller falls back)."""
     turns = get_diarization_turns(audio_path, alt_audio_path=alt_audio_path)
     if not turns:
         return None
-    merged = merge_whisper_segments_speaker_aware(raw_segments, turns)
+    merged = merge_whisper_segments_speaker_aware(raw_segments, turns, words=words)
     if not merged:
         return None
     segments = []
@@ -3194,7 +3353,16 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
 
             stt = OpenAISpeechToText(api_key=EMERGENT_LLM_KEY)
             with open(whisper_audio_path, "rb") as audio_file:
-                response = await stt.transcribe(file=audio_file, model="whisper-1", response_format="verbose_json")
+                # word + segment timestamps: word times are far more precise in
+                # fast dialogue and drive the word-level speaker split.
+                try:
+                    response = await stt.transcribe(file=audio_file, model="whisper-1", response_format="verbose_json",
+                                                    timestamp_granularities=["word", "segment"])
+                except Exception as e:
+                    logger.warning(f"Whisper word timestamps failed ({e}) — retrying segment-only")
+                    audio_file.seek(0)
+                    response = await stt.transcribe(file=audio_file, model="whisper-1", response_format="verbose_json")
+            whisper_words = [_as_dict(w) for w in (getattr(response, 'words', None) or [])]
 
             # Auto-detect language from Whisper response
             detected_lang = getattr(response, 'language', None) or 'zh'
@@ -3213,7 +3381,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
             if diar_audio_path != audio_path:
                 logger.info("Diarizing on Demucs-cleaned vocals")
             segments = await asyncio.get_event_loop().run_in_executor(
-                None, _ctx_run(lambda: build_segments_speaker_aware(diar_audio_path, raw_segments, alt_audio_path=audio_path))
+                None, _ctx_run(lambda: build_segments_speaker_aware(diar_audio_path, raw_segments, alt_audio_path=audio_path, words=whisper_words))
             )
 
             if segments is None:
