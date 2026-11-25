@@ -183,3 +183,6 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] yarn install + pip install -r requirements.txt --no-cache-dir (must be run via setsid nohup — foreground timeouts kill it). Imports verified (torch 2.11). Disk 77%.
 - [x] Services UP, landing renders, Khmer translate-segments 200. Re-seeded gpu_gate + translate fixtures.
 - [ ] AWAITING USER: secret keys lost again — GOOGLE_CLOUD_API_KEY, GOOGLE_TTS_KEY, GOOGLE_CLOUD_TTS_API_KEY, GEMINI_TTS_API_KEY, TELEGRAM_BOT_TOKEN, HF_TOKEN, COLAB_GPU_URL/GPU_HELPER_URL/COLAB_GPU_SECRET, GCS_* (GCS_ENABLED/BUCKET/ACCESS_KEY/SECRET_KEY/ENDPOINT).
+- [x] User re-added HF_TOKEN, COLAB_GPU_URL, COLAB_GPU_SECRET (secure card). User wants NO cloud storage (GCS left disabled, Storage local).
+- [x] pyannote diarization VERIFIED on Colab T4: 3-speaker clip -> 3 speakers correct (repeat speaker re-identified), 2.3s; full upload->transcribe-segments pipeline OK (Demucs on Colab 4.1s + pyannote + gender).
+- [x] BUG FIX: Edge TTS returned 403 (Microsoft token change) on edge-tts 7.2.8 -> upgraded to 7.3.1 (requirements.txt), Khmer TTS verified.

@@ -42,7 +42,7 @@ docopt==0.6.2
 docstring_parser==0.18.0
 dora_search==0.1.12
 ecdsa==0.19.2
-edge-tts==7.2.8
+edge-tts==7.3.1
 editdistance==0.8.1
 einops==0.8.2
 email-validator==2.3.0
