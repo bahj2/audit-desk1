@@ -1,0 +1,38 @@
+{
+  "summary": "Voice Library feature tested end-to-end. Backend: 14/14 pytest pass (list/auth, upload validation: no consent/empty name/<3s/non-audio -> 400, male+female auto gender detection, category fallback to 'other', clean_music=true via Colab Demucs, audio endpoint 200/401/404, from-actor 400/404/404 + success for SPEAKER_00 male & SPEAKER_01 female, SPEAKER_01's existing voxcpm_reference_audio preserved, delete 403 non-owner, soft delete (deleted:true, file kept, hidden from list, audio still served, 2nd delete 404)). Frontend: Dashboard voices-btn -> /voices, grid, gender/category filters, search, play (audio 200, icon toggles to pause), owner delete (confirm + 'Voice removed' toast), Add-voice panel (save disabled until file+consent, saves and card appears, panel closes), non-owner (user_lib_other) sees shared voices with 0 delete buttons. Editor: '+ Library' modal (prefilled name, submit disabled until consent, success toast, voice appears in picker/library), Voice Picker 'Voice Library' section (expanded by default, play works, Use PATCHes project and persists tts_provider=voxcpm + voxcpm_reference_audio=voxidub/voice_library/vl_*.wav).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/voice-library/from-actor", "issue": "ensure_actor_voxcpm_reference persists a new voxcpm_auto_ref_* clip on the actor when the actor had NO reference (side-effect: actor gets an auto ref it didn't have). When actor had a ref, a fresh auto-ref file is still written to /app/uploads and orphaned (DB restored but file never deleted). Consider building the clip into a temp path without DB write."},
+      {"endpoint": "POST /api/voice-library", "issue": "When end=0 (not provided) the clip silently defaults to 15s, not the 20s max; fine but undocumented."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Editor actor card after Library 'Use'", "issue": "Actor card voice text shows raw filename 'vl_7cbd15f35434.wav' with 'Clone' badge instead of 'Library: <name>' (the name only appears in the toast). Library voice name is not persisted on the actor; store e.g. actor.library_voice_name/voice_id or look it up from voice_library by filename.", "selector": "actor card voice field (Editor.jsx ~line 3037)", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/voices (and app-wide)", "issues": ["No Khmer web font is loaded (no Noto Sans Khmer/Kantumruy in index.html/index.css); in Chromium without system Khmer fonts the Khmer labels render with broken shaping (separated vowels/subscripts). Recommend adding Noto Sans Khmer / Kantumruy Pro via Google Fonts as a fallback in the font stack."]},
+      {"screen": "/voices mobile 390px", "issues": ["Header: 'VoxiDub.AI' logo text truncated to 'VoxiDub.A' and 'VOICE LIBRARY' badge wraps onto 2 lines", "Category chips row overflows horizontally (scrollable but no visual hint)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_voice_library.py", "/app/test_reports/pytest/voice_library.xml"],
+  "action_items": [
+    "LOW: Show 'Library: <name>' on actor card after using a library voice (persist name/voice_id on actor)",
+    "LOW: from-actor should not persist/leave orphan voxcpm_auto_ref files on the actor",
+    "LOW: Add Khmer web font fallback; fix mobile header truncation on /voices"
+  ],
+  "critical_code_review_comments": [
+    "GET /voice-library/{id}/audio serves soft-deleted voices (intended so projects keep working) - OK, but any logged-in user can fetch any voice incl. deleted ones; acceptable given shared library.",
+    "reset-clone-reference only unlinks voxcpm_auto_ref_* files, so library clips (vl_*.wav) are safe - verified by code.",
+    "Media cleanup sweep does not touch voxidub/voice_library - verified by code.",
+    "VoiceLibrary.jsx AddVoicePanel sets end=10 on file pick regardless of actual media duration; server tolerates it."
+  ],
+  "updated_files": ["/app/backend/tests/test_voice_library.py"],
+  "success_rate": {"backend": "100%", "frontend": "100% functional (1 low-priority display issue)"},
+  "seed_data_creation": "Inserted users doc user_lib_other (other@test.com, with colab_gpu_url/secret copied from translate user so GPU gate passes) + user_sessions token test_session_lib_other (expires 2099). All TEST_ voices created were DELETED (soft-deleted docs with deleted:true remain by design). E1's 2 voices untouched. proj_c36338535af8 SPEAKER_00 restored to tts_provider=edge with no voxcpm ref.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && REACT_APP_BACKEND_URL=<frontend .env url> pytest tests/test_voice_library.py -n 0 (module-level CREATED list; must run serially). Library 'Voice Library' section in picker is expanded by default - don't click lang-toggle-library before reading list. Second user token test_session_lib_other."
+}

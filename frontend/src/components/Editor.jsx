@@ -1355,7 +1355,7 @@ const Editor = () => {
       updated = actors.map(a => a.id === actorId ? { ...a, ...patch } : a);
       toastMsg = `${voiceData.kiri_clone_id ? "Kiri Clone" : "Kiri Voice"}: ${voiceData.voiceName}`;
     } else if (voiceData.provider === "voxcpm") {
-      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "voxcpm", voxcpm_instruction: voiceData.voxcpm_instruction || "", voxcpm_cfg: voiceData.voxcpm_cfg || 2.0, voxcpm_reference_audio: voiceData.voxcpm_reference_audio || null, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
+      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "voxcpm", voxcpm_instruction: voiceData.voxcpm_instruction || "", voxcpm_cfg: voiceData.voxcpm_cfg || 2.0, voxcpm_reference_audio: voiceData.voxcpm_reference_audio || null, voxcpm_voice_name: voiceData.voiceName || null, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
       toastMsg = `VoxCPM2: ${voiceData.voiceName}`;
     }
     if (!updated) return;
@@ -3039,7 +3039,10 @@ const Editor = () => {
                               const isAuto = fname.startsWith("voxcpm_auto_ref_");
                               badgeLabel = "🎙️ Clone";
                               badgeClass = d ? "bg-emerald-900/40 text-emerald-300" : "bg-emerald-100 text-emerald-700";
-                              voiceText = isAuto ? "Auto from source video" : (fname.length > 24 ? fname.slice(0, 22) + "…" : fname);
+                              const isLib = String(actor.voxcpm_reference_audio).includes("voice_library/");
+                              if (isLib) badgeLabel = "📚 Library";
+                              const disp = isLib && actor.voxcpm_voice_name ? actor.voxcpm_voice_name.replace(/^Library: /, "") : fname;
+                              voiceText = isAuto ? "Auto from source video" : (disp.length > 24 ? disp.slice(0, 22) + "…" : disp);
                             } else {
                               badgeLabel = "VoxCPM";
                               badgeClass = d ? "bg-purple-900/40 text-purple-300" : "bg-purple-100 text-purple-700";

@@ -310,9 +310,9 @@ const VoiceLibrary = () => {
           <div className="flex items-center gap-3">
             <button onClick={() => navigate("/dashboard")} className="flex items-center gap-2 transition-opacity hover:opacity-80">
               <img src="/voxidub-logo.png" alt="VoxiDub.AI" className="h-10 w-10 rounded-full object-cover border-2 border-zinc-200" />
-              <span className={`text-lg font-bold tracking-tight ${d ? 'text-white' : 'text-zinc-950'}`} style={{ fontFamily: "'Outfit',sans-serif" }}>VoxiDub.AI</span>
+              <span className={`text-lg font-bold tracking-tight whitespace-nowrap ${d ? 'text-white' : 'text-zinc-950'}`} style={{ fontFamily: "'Outfit',sans-serif" }}>VoxiDub.AI</span>
             </button>
-            <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium tracking-wide uppercase ${d ? 'bg-emerald-500/20 text-emerald-400' : 'bg-emerald-100 text-emerald-700'}`}>Voice Library</span>
+            <span className={`hidden sm:inline whitespace-nowrap text-[10px] px-2 py-0.5 rounded-full font-medium tracking-wide uppercase ${d ? 'bg-emerald-500/20 text-emerald-400' : 'bg-emerald-100 text-emerald-700'}`}>Voice Library</span>
           </div>
           <div className="flex items-center gap-2">
             <ThemeToggle />

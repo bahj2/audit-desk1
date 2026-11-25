@@ -6684,7 +6684,7 @@ async def synthesize_kiri_clone(text: str, voice_clone_id: int, jwt: str) -> byt
 
 # ── VoxCPM2 TTS (Free, Open Source, 30 Languages) ──
 
-async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: list, min_dur: float = 6.0, max_dur: float = 15.0) -> str | None:
+async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: list, min_dur: float = 6.0, max_dur: float = 15.0, persist: bool = True) -> str | None:
     """Make sure the actor has a VoxCPM reference audio clip.
 
     If the actor already has `voxcpm_reference_audio` set and the file exists,
@@ -6819,6 +6819,8 @@ async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: li
         return None
 
     # 5) Persist to actor record so future calls reuse it
+    if not persist:
+        return abs_path
     try:
         await db.projects.update_one(
             {"project_id": project.get("project_id"), "actors.id": actor_id},
@@ -7177,16 +7179,18 @@ async def add_voice_library_from_actor(req: VoiceFromActorRequest, authorization
         raise HTTPException(status_code=400, detail="This project's video is no longer available. Please re-upload it first.")
     # Always build a FRESH reference from this actor's own lines (ignore any custom ref)
     tmp_actor = {k: v for k, v in actor.items() if k != "voxcpm_reference_audio"}
-    ref_abs = await ensure_actor_voxcpm_reference(project, tmp_actor, project.get("segments", []))
-    if actor.get("voxcpm_reference_audio"):
-        # ensure_* persists the fresh clip on the actor — keep the user's own choice
-        await db.projects.update_one(
-            {"project_id": req.project_id, "actors.id": req.actor_id},
-            {"$set": {"actors.$.voxcpm_reference_audio": actor["voxcpm_reference_audio"]}})
+    # persist=False: build a temporary clip only — never touch the project's actor
+    ref_abs = await ensure_actor_voxcpm_reference(project, tmp_actor, project.get("segments", []), persist=False)
     if not ref_abs or not os.path.exists(ref_abs):
         raise HTTPException(status_code=400, detail="Could not extract this actor's voice (no usable lines found).")
-    with open(ref_abs, "rb") as f:
-        data = f.read()
+    try:
+        with open(ref_abs, "rb") as f:
+            data = f.read()
+    finally:
+        try:
+            os.unlink(ref_abs)
+        except Exception:
+            pass
     dur = round(max(0.0, (len(data) - 44) / 32000.0), 1)
     if dur < 3.0:
         raise HTTPException(status_code=400, detail="This actor speaks too little (need at least 3 seconds).")
