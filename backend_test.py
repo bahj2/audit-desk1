@@ -10,7 +10,7 @@ import time
 import subprocess
 import os
 
-BASE_URL = "https://check-this-27.preview.emergentagent.com"
+BASE_URL = "https://staging-env-327--5rg8y3tu.preview.emergentagent.com"
 API_BASE = f"{BASE_URL}/api"
 
 # Test credentials

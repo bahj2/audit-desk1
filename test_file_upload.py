@@ -10,7 +10,7 @@ import tempfile
 import os
 
 class FileUploadTester:
-    def __init__(self, base_url="https://check-this-27.preview.emergentagent.com"):
+    def __init__(self, base_url="https://staging-env-327--5rg8y3tu.preview.emergentagent.com"):
         self.base_url = base_url
         self.api_url = f"{base_url}/api"
         self.session_token = "test_session_001"
