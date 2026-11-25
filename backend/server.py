@@ -1163,13 +1163,39 @@ def detect_speakers(audio_path: str, segments: list) -> list:
         return detect_speakers_audio(audio_path, segments)
 
 
-def get_diarization_turns(audio_path: str):
+def _significant_speakers(turns, min_secs: float = 1.5) -> int:
+    """Number of speakers with at least `min_secs` of total talk time."""
+    tot = {}
+    for st, en, spk in turns or []:
+        tot[spk] = tot.get(spk, 0.0) + max(0.0, en - st)
+    return sum(1 for v in tot.values() if v >= min_secs)
+
+
+def _diarize_once(audio_path: str):
+    turns = _diarize_turns_colab(audio_path)
+    if not turns:
+        turns = _diarize_turns_local(audio_path)
+    return turns or []
+
+
+def get_diarization_turns(audio_path: str, alt_audio_path: str = None):
     """Return pyannote diarization turns [(start, end, raw_label)] — Colab GPU
-    first (fast), then local CPU pyannote. Returns [] if unavailable."""
+    first (fast), then local CPU pyannote. Returns [] if unavailable.
+    alt_audio_path: the ORIGINAL mixed audio. In auto speaker-count mode, Demucs
+    vocals can make similar voices collapse into ONE speaker — if that happens we
+    also diarize the original audio and keep whichever finds more speakers."""
     try:
-        turns = _diarize_turns_colab(audio_path)
-        if not turns:
-            turns = _diarize_turns_local(audio_path)
+        turns = _diarize_once(audio_path)
+        if (alt_audio_path and alt_audio_path != audio_path and os.path.exists(alt_audio_path)
+                and not _diar_num_speakers() and _significant_speakers(turns) < 2):
+            try:
+                alt = _diarize_once(alt_audio_path)
+                if _significant_speakers(alt) > _significant_speakers(turns):
+                    logger.info(f"Diarization: cleaned vocals found {_significant_speakers(turns)} speaker(s), "
+                                f"original audio found {_significant_speakers(alt)} — using original audio")
+                    turns = alt
+            except Exception as e:
+                logger.info(f"Diarization on original audio skipped: {e}")
         return turns or []
     except Exception as e:
         logger.warning(f"Diarization turns unavailable: {e}")
@@ -1237,11 +1263,11 @@ def merge_whisper_segments_speaker_aware(raw_segments: list, turns: list) -> lis
     return merged
 
 
-def build_segments_speaker_aware(audio_path: str, raw_segments: list):
+def build_segments_speaker_aware(audio_path: str, raw_segments: list, alt_audio_path: str = None):
     """Diarize FIRST, then merge only same-speaker neighbours so 2-person
     exchanges keep 2 voices. Returns a ready segments list (speaker + gender
     assigned) or None if diarization is unavailable (caller falls back)."""
-    turns = get_diarization_turns(audio_path)
+    turns = get_diarization_turns(audio_path, alt_audio_path=alt_audio_path)
     if not turns:
         return None
     merged = merge_whisper_segments_speaker_aware(raw_segments, turns)
@@ -3187,7 +3213,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
             if diar_audio_path != audio_path:
                 logger.info("Diarizing on Demucs-cleaned vocals")
             segments = await asyncio.get_event_loop().run_in_executor(
-                None, _ctx_run(lambda: build_segments_speaker_aware(diar_audio_path, raw_segments))
+                None, _ctx_run(lambda: build_segments_speaker_aware(diar_audio_path, raw_segments, alt_audio_path=audio_path))
             )
 
             if segments is None:
@@ -6640,6 +6666,9 @@ async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: li
 
 
 _voxcpm_hf_client = None
+# The HF demo allows only ONE generation in progress per account ("You already have
+# a generation in progress") — so parallel "Regen all" jobs must queue up here.
+_voxcpm_hf_lock = asyncio.Lock()
 
 
 def _get_voxcpm_hf_client(fresh: bool = False):
@@ -6665,43 +6694,51 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
     has_ref = bool(reference_audio_path and os.path.exists(reference_audio_path))
     ref_input = handle_file(reference_audio_path) if has_ref else None
 
-    # ── 1) HF Space demo — primary ──
+    # ── 1) HF Space demo — primary (serialized: one line at a time) ──
     last_err = ""
-    for attempt in range(2):
-        # Attempt 0: denoise=True only when a reference is given; retry with denoise=False.
-        denoise_flag = has_ref and attempt == 0
-        try:
-            def _predict(fresh=(attempt > 0)):
-                client = _get_voxcpm_hf_client(fresh=fresh)
-                return client.predict(
-                    text_input=text,
-                    control_instruction=control_instruction or "",
-                    reference_wav_path_input=ref_input,
-                    use_prompt_text=False,
-                    prompt_text_input="",
-                    cfg_value_input=cfg_value,
-                    do_normalize=False,
-                    denoise=denoise_flag,
-                    api_name="/generate",
-                )
-            result = await loop.run_in_executor(None, _predict)
-            if isinstance(result, str) and os.path.exists(result):
-                with open(result, "rb") as f:
-                    audio_bytes = f.read()
-                try:
-                    os.unlink(result)
-                except Exception:
-                    pass
-                logger.info(f"VoxCPM2 (HF demo, denoise={denoise_flag}) generated {len(audio_bytes)} bytes for: {text[:50]}...")
-                return audio_bytes
-            raise Exception(f"VoxCPM2 returned unexpected result: {result}")
-        except Exception as e:
-            last_err = str(e)[:200]
-            logger.warning(f"VoxCPM2 HF demo attempt {attempt+1}/2 (denoise={denoise_flag}) failed: {last_err}")
-            low = last_err.lower()
-            if "quota" in low or "exceeded your pro" in low or "queue" in low:
-                break  # busy / out of quota — retrying won't help, go to backup now
-            if attempt == 0:
+    denoise_flag = has_ref
+    async with _voxcpm_hf_lock:
+        for attempt in range(6):
+            try:
+                def _predict(fresh=(attempt > 0 and "busy" not in last_err.lower() and "in progress" not in last_err.lower()), dn=denoise_flag):
+                    client = _get_voxcpm_hf_client(fresh=fresh)
+                    return client.predict(
+                        text_input=text,
+                        control_instruction=control_instruction or "",
+                        reference_wav_path_input=ref_input,
+                        use_prompt_text=False,
+                        prompt_text_input="",
+                        cfg_value_input=cfg_value,
+                        do_normalize=False,
+                        denoise=dn,
+                        api_name="/generate",
+                    )
+                result = await loop.run_in_executor(None, _predict)
+                if isinstance(result, str) and os.path.exists(result):
+                    with open(result, "rb") as f:
+                        audio_bytes = f.read()
+                    try:
+                        os.unlink(result)
+                    except Exception:
+                        pass
+                    logger.info(f"VoxCPM2 (HF demo, denoise={denoise_flag}, try {attempt+1}) generated {len(audio_bytes)} bytes for: {text[:50]}...")
+                    return audio_bytes
+                raise Exception(f"VoxCPM2 returned unexpected result: {result}")
+            except Exception as e:
+                last_err = str(e)[:200]
+                low = last_err.lower()
+                logger.warning(f"VoxCPM2 HF demo attempt {attempt+1}/6 (denoise={denoise_flag}) failed: {last_err}")
+                if "quota" in low or "exceeded your pro" in low:
+                    break  # out of quota — waiting won't help
+                if "busy" in low or "in progress" in low or "queue" in low:
+                    await asyncio.sleep(min(4 + attempt * 3, 15))  # demo busy — wait for our turn
+                    continue
+                # Other error (e.g. enhancer rejected the clip): retry once without denoise
+                if denoise_flag:
+                    denoise_flag = False
+                    continue
+                if attempt >= 1:
+                    break
                 await asyncio.sleep(1)
 
     # ── 2) User's Colab GPU (/voxcpm) — backup ──
