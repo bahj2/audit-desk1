@@ -58,6 +58,8 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
   const [voxcpmExpanded, setVoxcpmExpanded] = useState(true);
   const [voxcpmInstruction, setVoxcpmInstruction] = useState("");
   const [voxcpmRefFile, setVoxcpmRefFile] = useState(null);
+  // Which clone model to use: "voxcpm2" (30 languages) or "voxpocket" (trained for Khmer)
+  const [voxcpmModel, setVoxcpmModel] = useState("voxcpm2");
   const [voxcpmUploading, setVoxcpmUploading] = useState(false);
   const voxcpmFileRef = useRef(null);
   // KiriTTS OAuth session (for voice clones). Stored in localStorage.
@@ -217,11 +219,14 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
         formData.append("text", "សួស្តី! នេះជាសំឡេង VoxCPM clone សាកល្បង។");
         formData.append("control_instruction", voiceName || "");
         formData.append("cfg_value", "2.0");
+        formData.append("model", voxcpmModel);
         if (voxcpmRefFile) {
           formData.append("reference_audio", voxcpmRefFile);
           // 10 min timeout — primary HF Space is fast, but alternate Space (Kremon96/VoxCPM2)
           // can take several minutes when used as fallback after primary quota is exhausted.
-          toast.info("VoxCPM2 cloning… this can take up to 5 minutes if the alternate Space is used.", { duration: 4000 });
+          toast.info(voxcpmModel === "voxpocket"
+            ? "VoxPocket cloning… the first try listens to your clip, so it can take ~30 s."
+            : "VoxCPM2 cloning… this can take up to 5 minutes if the alternate Space is used.", { duration: 4000 });
           r = await axios.post(`${API}/voxcpm-clone-preview`, formData, {
             headers: { Authorization: `Bearer ${token}`, "Content-Type": "multipart/form-data" },
             responseType: "blob", timeout: 600000
@@ -231,6 +236,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
             text: "សួស្តី! នេះជាសំឡេង VoxCPM សាកល្បង។",
             control_instruction: voiceName,
             cfg_value: 2.0,
+            model: voxcpmModel,
           }, { headers: { Authorization: `Bearer ${token}` }, responseType: "blob", timeout: 120000 });
         }
       } else {
@@ -271,7 +277,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
         }
         // No reference uploaded → show the real backend error so the user can act
         const detail = await readErrorDetail(err);
-        toast.error(`VoxCPM2 preview failed. ${detail}`, { duration: 7000 });
+        toast.error(`${voxcpmModel === "voxpocket" ? "VoxPocket" : "VoxCPM2"} preview failed. ${detail}`, { duration: 7000 });
       }
     }
   };
@@ -422,6 +428,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                                   voiceName: `Library: ${v.name}`,
                                   voxcpm_instruction: "", voxcpm_cfg: 2.0,
                                   voxcpm_reference_audio: v.audio_path,
+                                  voxcpm_model: voxcpmModel,
                                 })}
                                 className={`px-2.5 py-1 text-[11px] font-semibold rounded-sm ${d ? 'bg-emerald-600 text-white hover:bg-emerald-500' : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}>
                                 Use
@@ -445,7 +452,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                     <div className="flex items-center gap-2">
                       <SpeakerHigh className={`w-3.5 h-3.5 ${d ? 'text-teal-400' : 'text-teal-600'}`} weight="fill" />
                       <span className={`text-xs font-bold uppercase tracking-wider ${d ? 'text-teal-300' : 'text-teal-700'}`}>
-                        VoxCPM2
+                        VoxCPM2 / VoxPocket
                       </span>
                       <span className={`text-[10px] px-1.5 py-0.5 rounded ${d ? 'bg-teal-900/40 text-teal-400' : 'bg-teal-50 text-teal-700'}`}>
                         FREE
@@ -458,6 +465,35 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                   </button>
                   {voxcpmExpanded && (
                     <div className={`px-3 py-2 space-y-2 border rounded-b-sm ${d ? 'bg-zinc-900/50 border-zinc-800' : 'bg-white border-black/10'}`}>
+                      {/* Clone model: VoxCPM2 (30 languages) or VoxPocket (trained for Khmer) */}
+                      <div className="space-y-1" data-testid="voxcpm-model-toggle">
+                        <div className={`grid grid-cols-2 rounded-sm border overflow-hidden ${d ? 'border-zinc-700' : 'border-zinc-300'}`}>
+                          {[
+                            { id: "voxcpm2", label: "VoxCPM2", sub: "30 languages · long lines" },
+                            { id: "voxpocket", label: "VoxPocket ខ្មែរ", sub: "trained for Khmer · free" },
+                          ].map(m => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              data-testid={`voxcpm-model-${m.id}`}
+                              onClick={() => setVoxcpmModel(m.id)}
+                              className={`px-2 py-1.5 text-left transition-colors ${
+                                voxcpmModel === m.id
+                                  ? (m.id === "voxpocket" ? 'bg-rose-600 text-white' : 'bg-teal-600 text-white')
+                                  : (d ? 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800' : 'bg-white text-zinc-700 hover:bg-zinc-50')
+                              }`}
+                            >
+                              <div className="text-[11px] font-bold leading-tight">{m.label}</div>
+                              <div className={`text-[9px] leading-tight ${voxcpmModel === m.id ? 'text-white/80' : (d ? 'text-zinc-500' : 'text-zinc-400')}`}>{m.sub}</div>
+                            </button>
+                          ))}
+                        </div>
+                        {voxcpmModel === "voxpocket" && (
+                          <p className={`text-[10px] leading-snug ${d ? 'text-rose-300/80' : 'text-rose-700'}`} data-testid="voxpocket-hint">
+                            Best with a clean 4–9 s clip of one person talking. Runs on your Colab GPU, or the free online demo if Colab is off.
+                          </p>
+                        )}
+                      </div>
                       {/* Voice Clone Upload */}
                       <div className={`rounded-sm border-2 border-dashed p-2 text-center cursor-pointer transition-colors ${
                         voxcpmRefFile
@@ -536,12 +572,13 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                               provider: "voxcpm",
                               voiceId: "voxcpm",
                               voiceName: voxcpmRefFile
-                                ? `VoxCPM2 Clone (${voxcpmRefFile.name.slice(0, 20)})`
-                                : `VoxCPM2${voxcpmInstruction ? ` (${voxcpmInstruction.slice(0, 25)})` : ''}`,
+                                ? `${voxcpmModel === "voxpocket" ? "VoxPocket" : "VoxCPM2"} Clone (${voxcpmRefFile.name.slice(0, 20)})`
+                                : `${voxcpmModel === "voxpocket" ? "VoxPocket" : "VoxCPM2"}${voxcpmInstruction ? ` (${voxcpmInstruction.slice(0, 25)})` : ''}`,
                               gender: actorGender || "female",
                               voxcpm_instruction: voxcpmInstruction || "",
                               voxcpm_cfg: 2.0,
                               voxcpm_reference_audio: refPath,
+                              voxcpm_model: voxcpmModel,
                             });
                           }}
                           disabled={voxcpmUploading}
@@ -549,7 +586,7 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
                             voxcpmUploading ? 'opacity-50 cursor-wait' : ''
                           } ${d ? 'bg-teal-600 text-white hover:bg-teal-500' : 'bg-teal-600 text-white hover:bg-teal-700'}`}
                         >
-                          {voxcpmUploading ? 'Uploading...' : voxcpmRefFile ? 'Use Clone Voice' : 'Use VoxCPM2'}
+                          {voxcpmUploading ? 'Uploading...' : voxcpmRefFile ? 'Use Clone Voice' : (voxcpmModel === "voxpocket" ? 'Use VoxPocket' : 'Use VoxCPM2')}
                         </button>
                       </div>
 

@@ -1300,6 +1300,25 @@ const Editor = () => {
     }
   };
 
+
+  // Switch an actor's clone model (VoxCPM2 <-> VoxPocket Khmer) without re-picking the voice.
+  const setActorVoxModel = async (actorId, model) => {
+    const cur = actors.find(a => a.id === actorId);
+    if (!cur || (cur.voxcpm_model || "voxcpm2") === model) return;
+    const updated = actors.map(a => a.id === actorId ? { ...a, voxcpm_model: model } : a);
+    const clearedSegs = segments.map(s => (
+      s.speaker === actorId && !s.voice_override && !s.custom_audio ? { ...s, audio_path: null } : s
+    ));
+    setActors(updated);
+    setSegments(clearedSegs);
+    try {
+      await axios.patch(`${API}/projects/${projectId}`, { actors: updated, segments: clearedSegs }, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success(`${cur.name || actorId} → ${model === "voxpocket" ? "VoxPocket (Khmer)" : "VoxCPM2"}. Regenerate the lines to hear it.`, { duration: 3500 });
+    } catch (e) {
+      toast.error("Could not save model: " + (e?.response?.data?.detail || e.message));
+    }
+  };
+
   const handleVoiceSelect = async (voiceData) => {
     setVoicePickerOpen(false);
     // Per-SEGMENT override — write voice info onto the segment, keep actor untouched
@@ -1322,6 +1341,7 @@ const Editor = () => {
         override.voxcpm_instruction = voiceData.voxcpm_instruction || "";
         override.voxcpm_cfg = voiceData.voxcpm_cfg || 2.0;
         override.voxcpm_reference_audio = voiceData.voxcpm_reference_audio || null;
+        override.voxcpm_model = voiceData.voxcpm_model || "voxcpm2";
         override.display = voiceData.voiceName;
       }
       const updated = segments.map((s, i) => i === idx ? { ...s, voice_override: override, audio_path: null } : s);
@@ -1355,8 +1375,8 @@ const Editor = () => {
       updated = actors.map(a => a.id === actorId ? { ...a, ...patch } : a);
       toastMsg = `${voiceData.kiri_clone_id ? "Kiri Clone" : "Kiri Voice"}: ${voiceData.voiceName}`;
     } else if (voiceData.provider === "voxcpm") {
-      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "voxcpm", voxcpm_instruction: voiceData.voxcpm_instruction || "", voxcpm_cfg: voiceData.voxcpm_cfg || 2.0, voxcpm_reference_audio: voiceData.voxcpm_reference_audio || null, voxcpm_voice_name: voiceData.voiceName || null, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
-      toastMsg = `VoxCPM2: ${voiceData.voiceName}`;
+      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "voxcpm", voxcpm_instruction: voiceData.voxcpm_instruction || "", voxcpm_cfg: voiceData.voxcpm_cfg || 2.0, voxcpm_reference_audio: voiceData.voxcpm_reference_audio || null, voxcpm_voice_name: voiceData.voiceName || null, voxcpm_model: voiceData.voxcpm_model || "voxcpm2", kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
+      toastMsg = `${voiceData.voxcpm_model === "voxpocket" ? "VoxPocket" : "VoxCPM2"}: ${voiceData.voiceName}`;
     }
     if (!updated) return;
 
@@ -3061,7 +3081,9 @@ const Editor = () => {
                             badgeClass = d ? "bg-blue-900/40 text-blue-300" : "bg-blue-100 text-blue-700";
                             voiceText = actor.gcloud_voice || "Google voice";
                           }
+                          const voxModel = actor.voxcpm_model === "voxpocket" ? "voxpocket" : "voxcpm2";
                           return (
+                            <>
                             <div className="flex items-center gap-1">
                               <div className={`flex-1 text-[10px] px-1.5 py-1 border rounded-md truncate ${d?'bg-zinc-700 text-zinc-200 border-zinc-600':'bg-zinc-50 text-zinc-700 border-zinc-300'}`}>
                                 <span className="flex items-center gap-1">
@@ -3104,6 +3126,33 @@ const Editor = () => {
                                 + Library
                               </button>
                             </div>
+                            {prov === "voxcpm" && (
+                              <div className="flex items-center gap-1" data-testid={`actor-voxmodel-${actor.id}`}>
+                                <span className={`text-[9px] font-semibold uppercase tracking-wider shrink-0 ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>Model</span>
+                                <div className={`flex-1 grid grid-cols-2 rounded-md border overflow-hidden ${d ? 'border-zinc-600' : 'border-zinc-300'}`}>
+                                  {[
+                                    { id: "voxcpm2", label: "VoxCPM2", tip: "VoxCPM2 — 30 languages, best for long lines" },
+                                    { id: "voxpocket", label: "VoxPocket ខ្មែរ", tip: "VoxPocket — free model trained for Khmer (clearer Khmer pronunciation)" },
+                                  ].map(m => (
+                                    <button
+                                      key={m.id}
+                                      type="button"
+                                      title={m.tip}
+                                      data-testid={`actor-voxmodel-${m.id}-${actor.id}`}
+                                      onClick={() => setActorVoxModel(actor.id, m.id)}
+                                      className={`text-[9px] font-bold py-1 transition-colors ${
+                                        voxModel === m.id
+                                          ? (m.id === "voxpocket" ? 'bg-rose-600 text-white' : 'bg-teal-600 text-white')
+                                          : (d ? 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700' : 'bg-white text-zinc-500 hover:bg-zinc-50')
+                                      }`}
+                                    >
+                                      {m.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            </>
                           );
                         })()}
                         {actor.custom_voice ? (
@@ -3813,11 +3862,13 @@ const Editor = () => {
                 // Clone voice from uploaded or auto-extracted reference
                 const fname = String(a.voxcpm_reference_audio).split("/").pop().split("\\").pop() || "";
                 const isAuto = fname.startsWith("voxcpm_auto_ref_");
-                return `🎙️ ${isAuto ? "Clone (auto from video)" : "Clone Voice"}`;
+                const vp = a.voxcpm_model === "voxpocket" ? " · VoxPocket" : "";
+                return `🎙️ ${isAuto ? "Clone (auto from video)" : "Clone Voice"}${vp}`;
               }
+              const mName = a.voxcpm_model === "voxpocket" ? "VoxPocket" : "VoxCPM2";
               return a.voxcpm_instruction
-                ? `🎨 VoxCPM2 (${String(a.voxcpm_instruction).slice(0, 30)})`
-                : "VoxCPM2";
+                ? `🎨 ${mName} (${String(a.voxcpm_instruction).slice(0, 30)})`
+                : mName;
             }
             return a.voice || "Auto (default)";
           })()}

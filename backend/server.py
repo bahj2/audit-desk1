@@ -4663,6 +4663,8 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                 virtual["voxcpm_instruction"] = override.get("voxcpm_instruction")
             if override.get("voxcpm_cfg") is not None:
                 virtual["voxcpm_cfg"] = override.get("voxcpm_cfg")
+            if override.get("voxcpm_model") is not None:
+                virtual["voxcpm_model"] = override.get("voxcpm_model")
         actor = virtual
 
     # Infer provider robustly: explicit tts_provider wins, else presence of fields
@@ -4733,11 +4735,13 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             # actor's voice without the user uploading anything manually.
             if not vox_ref_path:
                 vox_ref_path = await ensure_actor_voxcpm_reference(project, actor, segments)
-            audio_bytes = await synthesize_voxcpm(
+            audio_bytes = await synthesize_clone_voice(
                 text=seg["translated"],
+                model=actor.get("voxcpm_model"),
                 control_instruction=vox_instruction,
                 reference_audio_path=vox_ref_path,
                 cfg_value=float(actor.get("voxcpm_cfg", 2.0)),
+                actor=actor, seg=seg,
             )
             audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
             audio_seg = normalize_tts_loudness(audio_seg)
@@ -5335,6 +5339,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             ov_voxcpm_ref = None
             ov_voxcpm_instr = None
             ov_voxcpm_cfg = None
+            ov_voxcpm_model = None
             if isinstance(ov, dict):
                 provider = ov.get("provider", provider)
                 if provider == "kiri":
@@ -5357,6 +5362,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     ov_voxcpm_ref = ov.get("voxcpm_reference_audio")
                     ov_voxcpm_instr = ov.get("voxcpm_instruction")
                     ov_voxcpm_cfg = ov.get("voxcpm_cfg")
+                    ov_voxcpm_model = ov.get("voxcpm_model")
 
             # Kiri TTS (Khmer-native provider — tried FIRST for kiri-assigned actors)
             if provider == "kiri":
@@ -5442,11 +5448,16 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     vox_ref_path = await ensure_actor_voxcpm_reference(project, actor_obj, segments)
                 vox_cfg = float(ov_voxcpm_cfg) if ov_voxcpm_cfg is not None else float(actor_obj.get("voxcpm_cfg", 2.0))
                 try:
-                    audio_bytes = await synthesize_voxcpm(
+                    _actor_for_vp = dict(actor_obj)
+                    if ov_voxcpm_instr is not None:
+                        _actor_for_vp["voxcpm_instruction"] = ov_voxcpm_instr
+                    audio_bytes = await synthesize_clone_voice(
                         text=seg["translated"],
+                        model=ov_voxcpm_model or actor_obj.get("voxcpm_model"),
                         control_instruction=vox_instruction,
                         reference_audio_path=vox_ref_path,
                         cfg_value=vox_cfg,
+                        actor=_actor_for_vp, seg=seg,
                     )
                     audio_seg = AudioSegment.from_file(io.BytesIO(audio_bytes))
                     audio_seg = normalize_tts_loudness(audio_seg)
@@ -6955,27 +6966,282 @@ async def synthesize_voxcpm(text: str, control_instruction: str = "", reference_
     ))
 
 
+# ── VoxPocket — free Khmer voice cloning (VoxCPM 1.5 fine-tuned on Khmer) ──────
+# Runs on the user's Colab GPU (/voxpocket) first, then the free HF demo Space.
+# Unlike VoxCPM2, cloning needs the EXACT words spoken in the reference clip, so
+# references are trimmed to <= ~9.5 s and transcribed once (Gemini), then cached.
+VOXPOCKET_SPACE = "muyleanging/VoxPocket-TTS-Demo"
+VOXCPM_MODELS = ("voxcpm2", "voxpocket")
+
+# Segment style id -> the phrases VoxPocket was trained on (falls back to the VoxCPM tag)
+_VOXPOCKET_STYLE_MAP = {
+    "excited": "excited and energetic", "sad": "sad, low and slow tone",
+    "heartbroken": "sad, low and slow tone", "angry": "angry and upset tone",
+    "whisper": "whispering quietly", "news": "serious and clear news-reader tone",
+    "narrator": "calm, slow and steady", "gentle": "calm, slow and steady",
+    "comedy": "happy, smiling tone", "sweet": "happy, smiling tone",
+    "romantic": "happy, smiling tone", "horror": "surprised and amazed tone",
+}
+_VOXPOCKET_MOOD_MAP = {
+    "soft": "calm, slow and steady", "sweet": "happy, smiling tone", "light": "happy, smiling tone",
+    "playful": "happy, smiling tone", "serious": "serious and clear news-reader tone",
+    "shy": "whispering quietly",
+}
+
+
+def normalize_voxcpm_model(value) -> str:
+    v = (value or "").strip().lower()
+    return v if v in VOXCPM_MODELS else "voxcpm2"
+
+
+def build_voxpocket_style(actor: dict, seg: dict) -> str:
+    """Short '(style)' tag for a CLONED VoxPocket voice: per-line style > actor mood >
+    the user's own typed instruction. Never the generic default description (that
+    would fight the cloned identity)."""
+    sid = ((seg or {}).get("style") or "").strip()
+    if sid:
+        return _VOXPOCKET_STYLE_MAP.get(sid) or _SEGMENT_STYLE_TAGS.get(sid, "")
+    mood = ((actor or {}).get("mood") or "").strip().lower()
+    if mood:
+        return _VOXPOCKET_MOOD_MAP.get(mood) or _ACTOR_MOOD_TAGS.get(mood, "")
+    custom = ((actor or {}).get("voxcpm_instruction") or "").strip()
+    # "A young man, deep voice…" describes a NEW voice — don't tag a cloned voice with it
+    if custom.lower().startswith(("a ", "an ")):
+        return ""
+    return custom
+
+
+def build_voxpocket_description(actor: dict, seg: dict) -> str:
+    """Voice description for VoxPocket WITHOUT a reference clip (voice design)."""
+    custom = ((actor or {}).get("voxcpm_instruction") or "").strip()
+    if custom:
+        base = custom
+    else:
+        male = (actor or {}).get("gender") == "male"
+        age = ((actor or {}).get("age_category") or "adult").lower()
+        who = {"child": "A child", "young": "A young man" if male else "A young woman",
+               "elder": "An elderly man" if male else "An elderly woman"}.get(
+            age, "A middle-aged man" if male else "A woman in her thirties")
+        base = f"{who}, clear voice, natural pace"
+    style = build_voxpocket_style({"mood": (actor or {}).get("mood")}, seg)
+    return f"{base}, {style}" if style else base
+
+
+def _pick_design_preset(description: str) -> str:
+    """Closest preset of the HF demo's fixed voice-design dropdown."""
+    d = (description or "").lower()
+    if "elder" in d or "old" in d:
+        return "An elderly man, warm voice, speaking slowly, calm and relaxed tone"
+    male = any(w in d for w in (" man", "male", "boy"))
+    if male and ("young" in d or "excited" in d):
+        return "A young man, clear and bright voice, speaking a little fast, excited and energetic"
+    if male:
+        return "A middle-aged man, deep voice, calm and relaxed tone"
+    if "young" in d or "girl" in d or "cheer" in d:
+        return "A young woman, clear and bright voice, cheerful tone"
+    return "A woman in her thirties, soft voice, natural pace, warm and friendly tone"
+
+
+async def _transcribe_reference_clip(path: str) -> str:
+    """Exact words spoken in a short reference clip, in its original language."""
+    prompt = ("Transcribe EXACTLY the words spoken in this short audio clip, in the original "
+              "language and script (do NOT translate). Output only the transcript text, nothing else.")
+    if EMERGENT_LLM_KEY and not GEMINI_API_KEY:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
+        chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"vp_ref_{uuid.uuid4().hex[:8]}",
+                       system_message="You are a precise speech transcriber.").with_model("gemini", "gemini-2.5-flash")
+        out = await chat.send_message(UserMessage(text=prompt, file_contents=[
+            FileContentWithMimeType(file_path=path, mime_type="audio/wav")]))
+    else:
+        from google import genai as _genai
+        from google.genai import types as _gt
+        client = _genai.Client(api_key=GEMINI_API_KEY)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        resp = await asyncio.get_event_loop().run_in_executor(None, lambda: client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=[_gt.Part.from_bytes(data=data, mime_type="audio/wav"), prompt]))
+        out = resp.text or ""
+    return " ".join(str(out or "").replace("\n", " ").split()).strip().strip('"').strip()
+
+
+def _trim_reference_for_voxpocket(src: str, dst: str, max_sec: float = 9.5, min_sec: float = 4.0):
+    """Cut a reference clip to <= max_sec, preferring to end inside a pause."""
+    dur = _get_audio_duration(src) or 0.0
+    cut = None
+    if dur > max_sec:
+        try:
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", src, "-af",
+                                "silencedetect=noise=-35dB:d=0.15", "-f", "null", "-"],
+                               capture_output=True, text=True, timeout=30)
+            import re as _re
+            starts = [float(x) for x in _re.findall(r"silence_start: ([0-9.]+)", r.stderr)]
+            ok = [s for s in starts if min_sec <= s <= max_sec]
+            cut = (max(ok) + 0.08) if ok else max_sec - 0.5
+        except Exception:
+            cut = max_sec - 0.5
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", src]
+    if cut:
+        cmd += ["-t", f"{cut:.2f}"]
+    cmd += ["-vn", "-ac", "1", "-ar", "44100", dst]
+    subprocess.run(cmd, capture_output=True, timeout=60)
+
+
+async def prepare_voxpocket_reference(reference_audio_path: str):
+    """Return (clip_path, clip_text) for VoxPocket cloning — trimmed + transcribed
+    once per unique reference file (cached in DB + /app/uploads/voxpocket_refs)."""
+    import hashlib
+    with open(reference_audio_path, "rb") as fh:
+        digest = hashlib.sha1(fh.read()).hexdigest()[:20]
+    out_dir = LOCAL_STORAGE_DIR / "voxpocket_refs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    clip = str(out_dir / f"{digest}.wav")
+    cached = await db.voxpocket_refs.find_one({"digest": digest}, {"_id": 0})
+    if cached and cached.get("text") and os.path.exists(clip):
+        return clip, cached["text"]
+    if not os.path.exists(clip):
+        await asyncio.get_event_loop().run_in_executor(None, _trim_reference_for_voxpocket, reference_audio_path, clip)
+    if not os.path.exists(clip) or os.path.getsize(clip) < 2000:
+        raise RuntimeError("could not prepare the reference clip for VoxPocket")
+    text = await _transcribe_reference_clip(clip)
+    if not text:
+        raise RuntimeError("could not hear any words in the reference clip (VoxPocket needs a clip with clear speech)")
+    await db.voxpocket_refs.update_one({"digest": digest}, {"$set": {
+        "digest": digest, "text": text, "created_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+    logger.info(f"VoxPocket reference prepared ({_get_audio_duration(clip) or 0:.1f}s): {text[:60]}")
+    return clip, text
+
+
+_voxpocket_hf_client = None
+_voxpocket_hf_lock = asyncio.Lock()
+
+
+def _get_voxpocket_hf_client(fresh: bool = False):
+    global _voxpocket_hf_client
+    if fresh or _voxpocket_hf_client is None:
+        from gradio_client import Client as GradioClient
+        _voxpocket_hf_client = (GradioClient(VOXPOCKET_SPACE, verbose=False, token=HF_TOKEN)
+                                if HF_TOKEN else GradioClient(VOXPOCKET_SPACE, verbose=False))
+    return _voxpocket_hf_client
+
+
+async def synthesize_voxpocket(text: str, style: str = "", description: str = "",
+                               reference_audio_path: str = None, cfg_value: float = 2.0) -> bytes:
+    """VoxPocket Khmer TTS. 1) user's Colab GPU /voxpocket  2) free HF demo Space.
+    With a reference -> clones it ('style' = optional tone tag). Without -> voice
+    design from 'description'. Returns WAV bytes."""
+    loop = asyncio.get_event_loop()
+    clip, clip_text = None, ""
+    if reference_audio_path and os.path.exists(reference_audio_path):
+        clip, clip_text = await prepare_voxpocket_reference(reference_audio_path)
+    tag = (style if clip else description or "").strip()
+    errors = []
+
+    # ── 1) User's Colab GPU ──
+    _gpu_url, _gpu_secret = _resolve_colab()
+    if _gpu_url:
+        def _call_colab():
+            headers = {"ngrok-skip-browser-warning": "1"}
+            if _gpu_secret:
+                headers["X-Voxidub-Secret"] = _gpu_secret
+            data = {"text": text, "style": tag, "prompt_text": clip_text, "cfg_value": str(cfg_value), "steps": "10"}
+            fh = open(clip, "rb") if clip else None
+            try:
+                files = {"reference": ("ref.wav", fh, "audio/wav")} if fh else None
+                return requests.post(f"{_gpu_url}/voxpocket", data=data, files=files, headers=headers, timeout=300)
+            finally:
+                if fh:
+                    fh.close()
+        try:
+            r = await loop.run_in_executor(None, _call_colab)
+            if r.status_code == 200 and len(r.content) > 1000 and r.content[:4] == b"RIFF":
+                logger.info(f"VoxPocket (Colab GPU, {r.headers.get('X-Voxidub-Seconds', '?')}s, clone={bool(clip)}) generated {len(r.content)} bytes for: {text[:50]}")
+                return r.content
+            errors.append(f"Colab {r.status_code}")
+            logger.info(f"Colab /voxpocket not available ({r.status_code}: {r.text[:120] if r.status_code != 200 else 'bad audio'}) — trying the online demo")
+        except Exception as e:
+            errors.append(f"Colab unreachable ({str(e)[:80]})")
+            logger.info(f"Colab /voxpocket unreachable ({str(e)[:120]}) — trying the online demo")
+
+    # ── 2) Free HF demo Space ──
+    from gradio_client import handle_file
+    last = ""
+    async with _voxpocket_hf_lock:
+        for attempt in range(3):
+            try:
+                def _predict(fresh=attempt > 0):
+                    c = _get_voxpocket_hf_client(fresh=fresh)
+                    if clip:
+                        return c.predict(text=(f"({tag})" if tag else "") + text, style="None (plain)",
+                                         clip=handle_file(clip), clip_text=clip_text,
+                                         cfg=float(cfg_value), steps=10, seed=0, api_name="/clone")
+                    return c.predict(text=text, desc=_pick_design_preset(tag), cfg=float(cfg_value),
+                                     steps=10, seed=0, api_name="/design")
+                result = await loop.run_in_executor(None, _predict)
+                path = result[0] if isinstance(result, (list, tuple)) else result
+                if isinstance(path, str) and os.path.exists(path):
+                    with open(path, "rb") as fh:
+                        audio = fh.read()
+                    try:
+                        os.unlink(path)
+                    except Exception:
+                        pass
+                    logger.info(f"VoxPocket (HF demo, try {attempt+1}, clone={bool(clip)}) generated {len(audio)} bytes for: {text[:50]}")
+                    return audio
+                last = f"unexpected demo result: {str(result)[:120]}"
+            except Exception as e:
+                last = str(e)[:200]
+                logger.warning(f"VoxPocket HF demo attempt {attempt+1}/3 failed: {last}")
+                low = last.lower()
+                if "quota" in low or "exceeded" in low:
+                    break
+                await asyncio.sleep(3 + attempt * 3)
+    errors.append(f"demo: {last}")
+    if "quota" in last.lower():
+        raise HTTPException(status_code=429, detail="VoxPocket online demo quota is used up. Reopen your Colab notebook (it runs VoxPocket for free) or try again later.")
+    raise HTTPException(status_code=502, detail=f"VoxPocket is busy right now. Reopen your Colab notebook or try again in a minute. ({'; '.join(errors)[:300]})")
+
+
+async def synthesize_clone_voice(text: str, model: str = "voxcpm2", control_instruction: str = "",
+                                 reference_audio_path: str = None, cfg_value: float = 2.0,
+                                 actor: dict = None, seg: dict = None) -> bytes:
+    """Route a VoxCPM-family clone request to VoxCPM2 (default) or VoxPocket."""
+    if normalize_voxcpm_model(model) == "voxpocket":
+        return await synthesize_voxpocket(
+            text=text,
+            style=build_voxpocket_style(actor or {}, seg or {}),
+            description=build_voxpocket_description(actor or {}, seg or {}),
+            reference_audio_path=reference_audio_path,
+            cfg_value=cfg_value,
+        )
+    return await synthesize_voxcpm(text=text, control_instruction=control_instruction,
+                                   reference_audio_path=reference_audio_path, cfg_value=cfg_value)
+
+
 class VoxCPMPreviewRequest(BaseModel):
     text: str
     control_instruction: str = ""
     cfg_value: float = 2.0
+    model: str = "voxcpm2"
 
 
 @api_router.post("/voxcpm-preview")
 async def preview_voxcpm(req: VoxCPMPreviewRequest, authorization: str = Header(None)):
     """Preview VoxCPM2 TTS — free, 30 languages, emotion control."""
     await get_current_user(authorization)
-    audio_bytes = await synthesize_voxcpm(
+    audio_bytes = await synthesize_clone_voice(
         text=req.text,
+        model=req.model,
         control_instruction=req.control_instruction,
         cfg_value=req.cfg_value,
+        actor={"voxcpm_instruction": req.control_instruction},
     )
     is_wav = audio_bytes[:4] == b"RIFF"
     return Response(content=audio_bytes, media_type="audio/wav" if is_wav else "audio/mpeg")
 
 
 @api_router.post("/voxcpm-clone-preview")
-async def preview_voxcpm_clone(text: str = Form(""), control_instruction: str = Form(""), cfg_value: float = Form(2.0), reference_audio: UploadFile = File(...), authorization: str = Header(None)):
+async def preview_voxcpm_clone(text: str = Form(""), control_instruction: str = Form(""), cfg_value: float = Form(2.0), model: str = Form("voxcpm2"), reference_audio: UploadFile = File(...), authorization: str = Header(None)):
     """Preview VoxCPM2 voice cloning — upload reference audio + text."""
     await get_current_user(authorization)
     # Save reference audio to temp file
@@ -6983,11 +7249,13 @@ async def preview_voxcpm_clone(text: str = Form(""), control_instruction: str = 
     with open(ref_path, "wb") as f:
         f.write(await reference_audio.read())
     try:
-        audio_bytes = await synthesize_voxcpm(
+        audio_bytes = await synthesize_clone_voice(
             text=text or "VoxCPM2 voice cloning test.",
+            model=model,
             control_instruction=control_instruction,
             reference_audio_path=ref_path,
             cfg_value=cfg_value,
+            actor={"voxcpm_instruction": control_instruction},
         )
     finally:
         try:
