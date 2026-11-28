@@ -55,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         # /separate, /diarize — minimal 200 so nothing crashes if called.
-        self._ok_json({"ok": True, "turns": [], "seconds": 0})
+        self._ok_json({"ok": True, "turns": [], "seconds": 0, "engine": "mock", "mode": "exclusive"})
 
     def log_message(self, *args):
         pass

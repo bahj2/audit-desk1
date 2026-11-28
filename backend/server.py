@@ -1094,7 +1094,9 @@ def _diarize_turns_colab(audio_path: str):
             data = r.json()
             turns = [(float(t["start"]), float(t["end"]), str(t["speaker"])) for t in data.get("turns", [])]
             if turns:
-                logger.info(f"pyannote diarization (Colab GPU, mode={data.get('mode', 'regular')}, num_speakers={_n_spk or 'auto'}): {len(turns)} turns in {_t.time()-t0:.1f}s wall, {data.get('seconds','?')}s GPU")
+                _engine = data.get('engine', 'pyannote')  # old notebooks don't report it -> pyannote
+                logger.info(f"Diarization (Colab GPU, engine={_engine}, mode={data.get('mode', 'regular')}, num_speakers={_n_spk or 'auto'}): {len(turns)} turns in {_t.time()-t0:.1f}s wall, {data.get('seconds','?')}s GPU"
+                            + (f" — {data['note']}" if data.get('note') else ""))
                 return turns
             logger.info("Colab /diarize returned 0 turns — using local pyannote")
         else:
@@ -1159,7 +1161,7 @@ def detect_speakers_pyannote(audio_path: str, segments: list) -> list:
         seg["speaker"] = label_map.get(best_spk, "SPEAKER_00") if best_spk else "SPEAKER_00"
 
     n_speakers = len(set(s["speaker"] for s in segments))
-    logger.info(f"pyannote: {len(label_map)} speakers diarized -> {n_speakers} mapped onto {len(segments)} segments")
+    logger.info(f"Diarization: {len(label_map)} speakers diarized -> {n_speakers} mapped onto {len(segments)} segments")
 
     assign_gender_by_pitch(audio_path, segments)
     return segments

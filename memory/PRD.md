@@ -227,3 +227,9 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Verified: GET /api/ OK, register/login OK, Khmer quick-translate OK, Edge TTS Khmer OK, landing + GPU gate render.
 - [ ] Keys NOT restored: HF_TOKEN, GEMINI_TTS_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, COLAB_GPU_URL/SECRET (per-user Colab is entered in the GPU gate UI).
 - [ ] Suggest: make requirements.txt CPU-only (drop nvidia/cuda/triton) to prevent disk-full on every reset.
+
+### Session 2026-11-28 (Better speaker detection — NVIDIA Nemotron 3 Diarization):
+- [x] Colab notebook (private + public copy): Cell 3 installs transformers==5.24.1 (native Nemotron 3 support, no NeMo needed); Cell 4 preloads nvidia/Nemotron-3-Diarization (open, commercial OK, max 8 speakers); Cell 5 /diarize now takes engine=auto|nemotron|pyannote. Auto = Nemotron first, pyannote community-1 fallback (forced count > 8, or Nemotron finds fewer speakers than forced, or Nemotron error). Exclusive mode = per-10ms argmax -> one speaker at a time; forced count keeps top-N speakers and folds others in. Last resort: Nemotron auto-count. Response adds engine/speakers/note; /health adds diarizers list.
+- [x] Backend: logs engine + note from Colab (contract unchanged: turns[{start,end,speaker}]).
+- [x] Verified locally on CPU (notebook cells exec'd + FastAPI TestClient + real backend detect_speakers_pyannote via local notebook server): 6-speaker sample OK, forced 2 OK, fallback paths OK, 10-min audio OK (~1GB RAM). pyannote real load untested here (gated, no HF_TOKEN) — code unchanged from before, only refactored.
+- [ ] USER: re-download/re-run notebook on Colab to activate Nemotron.
