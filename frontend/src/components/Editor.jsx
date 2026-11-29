@@ -2097,7 +2097,9 @@ const Editor = () => {
               if (proj.data.segments) setSegments(proj.data.segments);
               if (proj.data.actors) setActors(proj.data.actors);
               if (proj.data.dubbed_audio_path) loadFile(proj.data.dubbed_audio_path, 'audio');
-              if (proj.data.status === "error") { toast.error("Auto-process failed"); }
+              if (proj.data.status === "error") {
+                toast.error(`Auto-process failed: ${proj.data.error_message || "unknown error"} — press Auto-process again to retry.`, { duration: 10000 });
+              }
               else { toast.success("Segments ready — click Combine to render with VoxCPM"); sendNotification("VoxiDub", "Segments ready — click Combine"); }
               break;
             }

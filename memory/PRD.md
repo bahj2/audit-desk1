@@ -274,3 +274,8 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] Startup backfill copied existing files (66 in preview) and sets cloud_synced on projects / voice_library.
 - [x] Self-tested with real storage: upload → local removed → /files 200 + Range 206, identical bytes; 42 removed clips restored by Fix overlaps; cleanup-now keeps paths, local_evicted=True, file restored.
 - [ ] Emergent storage has no delete API: deleted projects' cloud objects stay (DB is the source of truth).
+
+### Session 2026-11-29 (d) — "Auto-process failed" (user bug)
+- [x] Root cause: role detection (Claude) + translation (Gemini) ran in parallel after LLM calls moved to threads; universal key allows 1 concurrent request → 429 concurrent_request_limit → translate 500. Fix: _llm_slot semaphore (LLM_MAX_CONCURRENCY=1) + 429 retry with history restore. Verified on the user's real run (72/72 translated, no 429) + testing_agent iteration_2.
+- [x] Auto-process retry resumes projects in error/transcribing/translating; failure reason saved (error_message) and shown in the toast; Translate resets queue_status (no more 'Already processing'); transcription restores the source from cloud off the event loop.
+- [ ] Open (review iteration_2): R-BUG-031 PATCH segment paths + project delete can unlink other files (security); cloud write failures not surfaced (039/052/053); editor treats 'translated' as done while voices still being prepared (058).

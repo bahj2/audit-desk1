@@ -3608,7 +3608,7 @@ async def transcribe_segments(project_id: str, authorization: str = Header(None)
     _diar_opts_ctx.set({"num_speakers": project.get("num_speakers") or 0})
 
     try:
-        file_data, _ = get_object(project["original_file_path"])
+        file_data, _ = await asyncio.to_thread(get_object, project["original_file_path"])
         with tempfile.TemporaryDirectory() as temp_dir:
             ext = project["original_filename"].split(".")[-1] if "." in project["original_filename"] else "mp4"
             input_path = os.path.join(temp_dir, f"input.{ext}")
@@ -4021,9 +4021,11 @@ Only output translations, nothing else.{timing_note}{build_translation_glossary(
                 "updated_at": datetime.now(timezone.utc).isoformat()
             }}
         )
+        queue_status[project_id] = {"position": 0, "status": "done", "step": "translated"}
         return await db.projects.find_one({"project_id": project_id}, {"_id": 0})
     except Exception as e:
         logger.error(f"Translation error: {str(e)}")
+        queue_status[project_id] = {"position": 0, "status": "error", "step": "error"}
         await db.projects.update_one(
             {"project_id": project_id},
             {"$set": {"status": "error", "updated_at": datetime.now(timezone.utc).isoformat()}}
@@ -8235,6 +8237,9 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
     async def _auto_process_background():
         nonlocal project
         try:
+            # Retry after a failed / interrupted run: resume from what's already saved.
+            if project.get("status") in ("error", "transcribing", "translating"):
+                project["status"] = "transcribed" if project.get("segments") else "uploaded"
             # Step 1: Transcribe (if not done)
             if project.get("status") in ["created", "uploaded"]:
                 queue_status[project_id].update({"step": "transcribing", "progress": 0, "total": 2})
@@ -8256,7 +8261,7 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
             # the user can click "Combine" right away without manually picking
             # voices or uploading reference audio.
             if project.get("status") == "translated":
-                queue_status[project_id].update({"step": "preparing_voxcpm", "progress": 2, "total": 2})
+                queue_status[project_id].update({"status": "processing", "step": "preparing_voxcpm", "progress": 2, "total": 2})
                 try:
                     actors = list(project.get("actors", []))
                     segments = project.get("segments", [])
@@ -8298,7 +8303,7 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
                     # Mark as ready for the user to Combine (no audio generated yet)
                     await db.projects.update_one(
                         {"project_id": project_id},
-                        {"$set": {"status": "translated", "updated_at": datetime.now(timezone.utc).isoformat()}}
+                        {"$set": {"status": "translated", "error_message": None, "updated_at": datetime.now(timezone.utc).isoformat()}}
                     )
                 except Exception as prep_err:
                     logger.warning(f"VoxCPM auto-prep failed (continuing — user can still Combine): {prep_err}")
@@ -8306,11 +8311,15 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
             queue_status[project_id] = {"position": 0, "status": "done", "step": "done"}
             
         except Exception as e:
-            queue_status[project_id] = {"position": 0, "status": "error", "step": "error"}
+            reason = getattr(e, "detail", None) or str(e)
+            reason = (reason if isinstance(reason, str) else str(reason))[:300]
+            if "concurrent_request_limit" in reason or "429" in reason:
+                reason = "The AI service was busy. Please press Auto-process again in a minute."
+            queue_status[project_id] = {"position": 0, "status": "error", "step": "error", "message": reason}
             logger.error(f"Auto-process error: {e}")
             await db.projects.update_one(
                 {"project_id": project_id},
-                {"$set": {"status": "error", "updated_at": datetime.now(timezone.utc).isoformat()}}
+                {"$set": {"status": "error", "error_message": reason, "updated_at": datetime.now(timezone.utc).isoformat()}}
             )
     
     asyncio.create_task(_auto_process_background())
