@@ -364,8 +364,11 @@ const Editor = () => {
           const proj = await axios.get(`${API}/projects/${projectId}`, {
             headers: { Authorization: `Bearer ${token}` }, timeout: 15000
           });
-          if (proj.data?.status === "error") { toast.error("Audio generation failed on server"); return false; }
-          if (proj.data?.status === "audio_ready" || proj.data?.status === "completed" || proj.data?.dubbed_audio_path) {
+          const st = proj.data?.status;
+          if (st === "error") { toast.error("Audio generation failed on server"); return false; }
+          // an old dubbed_audio_path is still there while the new mix is being built — wait for the status to change
+          if (st === "generating_audio") continue;
+          if (st === "audio_ready" || st === "completed" || proj.data?.dubbed_audio_path) {
             setProject(proj.data);
             if (proj.data.segments) setSegments(proj.data.segments);
             if (proj.data.actors) setActors(proj.data.actors);
@@ -512,13 +515,20 @@ const Editor = () => {
       return;
     }
     setProcessingMsg(null);
-    const { overlapping = 0, sped_up = 0, shortened = 0, tight = 0, ends_fixed = 0 } = data;
+    const { overlapping = 0, sped_up = 0, shortened = 0, not_shortened = 0, tight = 0, ends_fixed = 0 } = data;
     if (!overlapping && !ends_fixed) {
       toast.success("No overlapping voices — every line ends before the next one starts.");
       return;
     }
+    if (not_shortened > 0) {
+      toast.warning(
+        `AI could not shorten ${not_shortened} long line${not_shortened === 1 ? "" : "s"} right now — their text and voice were kept. Try "Fix overlapping voices" again in a minute.`,
+        { duration: 9000 }
+      );
+    }
+    if (!shortened && !sped_up && !ends_fixed && !tight) return;   // nothing changed → no rebuild
     toast.success(
-      `Fixed ${overlapping} overlapping line${overlapping === 1 ? "" : "s"}: ${shortened} shortened, ${sped_up} sped up a little` +
+      `Fixed ${shortened + sped_up + ends_fixed + tight} overlapping line${shortened + sped_up + ends_fixed + tight === 1 ? "" : "s"}: ${shortened} shortened, ${sped_up} sped up a little` +
       `${tight ? `, ${tight} very tight` : ""}. Rebuilding the audio…`,
       { duration: 7000 }
     );
@@ -3534,7 +3544,8 @@ const Editor = () => {
                               const newGender = newActor?.gender || 'female';
                               const newVoice = newActor?.voice || (newGender === 'male' ? 'mms_khmer' : 'mms_khmer_f');
                               const updated = [...segments];
-                              updated[idx] = { ...updated[idx], speaker: newSpeaker, gender: newGender, voice: newVoice };
+                              // new speaker = new voice → drop the saved clip (it speaks in the old actor's voice)
+                              updated[idx] = { ...updated[idx], speaker: newSpeaker, gender: newGender, voice: newVoice, audio_path: null };
                               setSegments(updated);
                               axios.patch(`${API}/projects/${projectId}`, { segments: updated }, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
                             }}

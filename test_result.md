@@ -1117,7 +1117,7 @@ agent_communication:
         - _ThreadedLlmChat: emergentintegrations LlmChat.send_message calls blocking litellm.completion -> it froze the whole
           server for every AI call (60s+). Now run in a worker thread; server must stay responsive during translation/fix.
       Frontend (Editor.jsx): "✂️ Fix overlapping voices" button (data-testid fix-overlaps-btn) with live count badge
-      (overlap-count-badge); runs the job, polls, toasts, then auto-runs Generate Audio (Smart). Per-line badges:
+      (overlap-count); runs the job, polls, toasts, then auto-runs Generate Audio (Smart). Per-line badges:
       seg-shortened-{idx} (click = undo, restores translated_long), seg-autospeed-{idx}, seg-overflow-{idx}.
       Translate button: if the proxy cuts the long request, it now polls the project until status translated/error.
       Main agent already verified with the REAL Colab on the copy: overlaps 33 lines/52.1s -> 1 line/0.5s (line 11, source

@@ -7,7 +7,10 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
-from typing import List, Optional
+from typing import List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pydub import AudioSegment
 import uuid
 from datetime import datetime, timezone, timedelta
 import httpx
@@ -27,7 +30,7 @@ load_dotenv(ROOT_DIR / '.env')
 # Optional Google Cloud Storage backend (S3-compatible HMAC). Imported AFTER
 # load_dotenv so it can read GCS_* env vars. No-ops if GCS_ENABLED is not set.
 import gcs_storage
-
+import cloud_storage   # durable copy: GCS if configured, else Emergent object storage
 
 # Auto-install ffmpeg if missing (survives container restarts)
 if not shutil.which("ffmpeg"):
@@ -236,16 +239,21 @@ if HF_TOKEN:
 else:
     logger.info("HuggingFace token NOT set — falling back to anonymous access")
 
-def put_object(path: str, data: bytes, content_type: str) -> dict:
+def _write_local_cache(path: str, data: bytes):
+    """Local working copy (ffmpeg/pydub need real files); the cloud copy is durable."""
     file_path = LOCAL_STORAGE_DIR / path
     file_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(file_path, "wb") as f:
-        f.write(data)
-    # Mirror to cloud (GCS) for durable, unlimited storage when configured.
+    file_path.write_bytes(data)
+
+
+def put_object(path: str, data: bytes, content_type: str) -> dict:
+    # Durable copy first (Emergent object storage, or GCS when configured) ...
     try:
-        gcs_storage.upload_bytes(data, path, content_type)
+        cloud_storage.upload_bytes(data, path, content_type)
     except Exception:
         pass
+    # ... then the local working cache.
+    _write_local_cache(path, data)
     return {"path": path, "size": len(data)}
 
 
@@ -272,16 +280,16 @@ def _assert_disk_space(min_free_gb: float = None):
         })
 
 
-async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_size: int = 1024 * 1024) -> dict:
-    """Stream an UploadFile to disk in chunks so a single request never holds the
-    whole file (up to 500MB) in RAM — this is what lets many people upload at the
-    same time without OOM-crashing the server. Enforces max_bytes while writing and
-    removes the partial file if exceeded. Returns {"path", "size"}."""
-    file_path = LOCAL_STORAGE_DIR / path
-    file_path.parent.mkdir(parents=True, exist_ok=True)
+async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_size: int = 1024 * 1024, cloud_copy: bool = True) -> dict:
+    """Stream an UploadFile in chunks so a single request never holds the whole file
+    (up to 500MB) in RAM. The incoming bytes go to a temp file, then to cloud storage
+    (durable copy), then into the local working cache that ffmpeg/pydub read.
+    Enforces max_bytes while receiving. Returns {"path", "size"}."""
+    import shutil as _sh
+    fd, tmp_path = tempfile.mkstemp(prefix="vxd_incoming_", suffix="." + (path.rsplit(".", 1)[-1] if "." in path else "bin"))
     total = 0
     try:
-        with open(file_path, "wb") as f:
+        with os.fdopen(fd, "wb") as f:
             since_check = 0
             hard_floor = float(os.environ.get("DISK_HARD_FLOOR_GB", "0.4"))
             while True:
@@ -293,7 +301,7 @@ async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_
                     raise HTTPException(status_code=400, detail="File too large. Max 500MB")
                 f.write(chunk)
                 # Re-check disk every ~50MB so concurrent uploads can't silently
-                # fill the volume mid-write. Aborting unlinks the partial (below).
+                # fill the volume mid-write. Aborting removes the partial (below).
                 since_check += len(chunk)
                 if since_check >= 50 * 1024 * 1024:
                     since_check = 0
@@ -302,15 +310,18 @@ async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_
                             "code": "STORAGE_FULL",
                             "message": "Server storage filled up during upload. Please try again shortly.",
                         })
-    except HTTPException:
-        try:
-            file_path.unlink()
-        except Exception:
-            pass
-        raise
+        # Durable cloud copy before we answer, so a redeploy right after can't lose it.
+        if cloud_copy and cloud_storage.enabled():
+            if await asyncio.to_thread(cloud_storage.upload_file, tmp_path, path):
+                logger.info(f"Upload saved to cloud storage: {path} ({total / 1e6:.1f} MB)")
+            else:
+                logger.warning(f"Cloud copy failed for {path} — kept locally, backfill will retry")
+        cache_path = LOCAL_STORAGE_DIR / path
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(_sh.move, tmp_path, str(cache_path))
     except Exception:
         try:
-            file_path.unlink()
+            os.unlink(tmp_path)
         except Exception:
             pass
         raise
@@ -319,9 +330,9 @@ async def stream_upload_to_object(file, path: str, max_bytes: int = None, chunk_
 def get_object(path: str) -> tuple:
     file_path = LOCAL_STORAGE_DIR / path
     if not file_path.exists():
-        # Pull from cloud (GCS) into the local working cache if available,
-        # so the whole processing pipeline works even after local eviction.
-        if not gcs_storage.download_to(path, str(file_path)):
+        # Pull from cloud storage into the local working cache if available,
+        # so the whole processing pipeline works even after local eviction / redeploy.
+        if not cloud_storage.download_to(path, str(file_path)):
             raise FileNotFoundError(f"File not found: {path}")
     with open(file_path, "rb") as f:
         data = f.read()
@@ -341,28 +352,52 @@ def delete_object(path: str, local_only: bool = False):
         file_path.unlink()
     if not local_only:
         try:
-            gcs_storage.delete(path)
+            cloud_storage.delete(path)
         except Exception:
             pass
+
+
+def mirror_local_file(rel_path: str):
+    """Copy a file already written under LOCAL_STORAGE_DIR (per-line clips, auto
+    references) to cloud storage in the background, so it survives a redeploy."""
+    if not rel_path or os.path.isabs(rel_path) or not cloud_storage.enabled():
+        return
+    local = str(LOCAL_STORAGE_DIR / rel_path)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        cloud_storage.upload_file(local, rel_path)
+        return
+    t = loop.create_task(asyncio.to_thread(cloud_storage.upload_file, local, rel_path))
+    _bg_offload_tasks.add(t)
+    t.add_done_callback(_bg_offload_tasks.discard)
+
+
+def ensure_local(rel_path: str) -> bool:
+    """True if the file is on local disk — pulling it back from cloud storage if needed."""
+    if not rel_path:
+        return False
+    local = LOCAL_STORAGE_DIR / rel_path
+    if local.is_file():
+        return True
+    if os.path.isabs(rel_path) or ".." in Path(rel_path).parts:
+        return False
+    return cloud_storage.download_to(rel_path, str(local))
+
+
+def restore_segment_clips(segments) -> int:
+    """Bring back saved per-line clips that are missing locally (e.g. after a redeploy)."""
+    n = 0
+    for s in segments or []:
+        p = s.get("audio_path")
+        if p and not (LOCAL_STORAGE_DIR / p).is_file() and ensure_local(p):
+            n += 1
+    return n
 
 
 # Keep references to background offload tasks so they aren't garbage-collected.
 _bg_offload_tasks = set()
 
-
-async def _gcs_offload_original(local_path: str, key: str):
-    """Upload the original media to cloud storage in the background so the HTTP
-    upload response stays fast. The local working copy serves preview/processing
-    until the cleanup sweep evicts it; the cloud copy then takes over."""
-    try:
-        ok = await asyncio.get_event_loop().run_in_executor(
-            None, gcs_storage.upload_file, local_path, key)
-        if ok:
-            logger.info(f"Offloaded original to cloud storage: {key}")
-        else:
-            logger.warning(f"Cloud offload returned False for {key}")
-    except Exception as e:
-        logger.warning(f"Cloud offload error for {key}: {e}")
 
 def get_file_type(filename: str) -> str:
     ext = filename.lower().split('.')[-1] if '.' in filename else ''
@@ -854,7 +889,7 @@ def detect_speakers_audio(audio_path: str, segments: list) -> list:
                 pitches.append(f0)
             else:
                 pitches.append(None)
-        except:
+        except Exception:
             pitches.append(None)
 
     # Cluster valid embeddings
@@ -1889,7 +1924,7 @@ def extract_background_audio(video_path: str, project_id: str = None) -> bytes:
         # Cleanup
         for p in [full_audio, temp_stereo, bg_audio]:
             try: os.unlink(p)
-            except: pass
+            except Exception: pass
         
         # Free memory
         del model, wav, final_no_vocals, all_no_vocals
@@ -1902,7 +1937,7 @@ def extract_background_audio(video_path: str, project_id: str = None) -> bytes:
     except Exception as e:
         logger.warning(f"Demucs AI failed: {e}")
         try: os.unlink(full_audio)
-        except: pass
+        except Exception: pass
     
     # Fallback: return full audio (with voice) if Demucs fails
     logger.warning("Demucs failed, falling back to full audio")
@@ -2582,7 +2617,7 @@ def generate_mms_tts(text: str, output_path: str, speed: float = 1.0, female: bo
         cmd = ["ffmpeg", "-y", "-i", temp_path, "-af", filter_str, output_path]
         subprocess.run(cmd, capture_output=True, text=True)
         try: os.unlink(temp_path)
-        except: pass
+        except Exception: pass
     else:
         wavfile.write(output_path, rate=sr, data=audio)
     return True
@@ -2873,6 +2908,9 @@ async def get_project(project_id: str, authorization: str = Header(None)):
     for field in ("dubbed_video_path", "dubbed_audio_path", "bg_audio_path"):
         p = project.get(field)
         if p and not os.path.exists(os.path.join(str(LOCAL_STORAGE_DIR), p)):
+            # only missing for real if the cloud copy is gone too
+            if await asyncio.to_thread(cloud_storage.exists, p):
+                continue
             repair[field] = None
             project[field] = None
     if repair:
@@ -3422,7 +3460,7 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
     path = f"{APP_NAME}/uploads/{user.user_id}/{project_id}/{uuid.uuid4().hex}.{ext}"
     # Stream to disk in 1MB chunks (bounded memory) so many simultaneous large
     # uploads can't OOM-crash the server. Size limit is enforced while writing.
-    result = await stream_upload_to_object(file, path, max_bytes=500 * 1024 * 1024)
+    result = await stream_upload_to_object(file, path, max_bytes=500 * 1024 * 1024, cloud_copy=(file_type != "video"))
     # Ensure video has faststart for browser streaming (moov atom at beginning).
     # This is a fast stream-copy remux (no re-encode), but on large/long clips it
     # can take a while; a too-short timeout would leave the moov atom at the END of
@@ -3449,6 +3487,12 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
                 try: os.unlink(tmp_out)
                 except Exception: pass
             logger.warning(f"faststart failed (non-critical): {e}")
+        # Cloud copy AFTER faststart so the durable copy is the seek-friendly file.
+        if cloud_storage.enabled():
+            if await asyncio.to_thread(cloud_storage.upload_file, local_file, result["path"]):
+                logger.info(f"Upload saved to cloud storage: {result['path']} ({result['size'] / 1e6:.1f} MB)")
+            else:
+                logger.warning(f"Cloud copy failed for {result['path']} — kept locally, backfill will retry")
     # Check video/audio duration limit (60 minutes)
     MAX_DURATION_SECONDS = 3600  # 60 minutes
     local_path = str(LOCAL_STORAGE_DIR / result["path"])
@@ -3472,11 +3516,6 @@ async def upload_file(project_id: str, file: UploadFile = File(...), authorizati
     # Offload the original to cloud storage (GCS) so the small local disk never
     # becomes the storage limit. Runs in the background; the local copy serves
     # preview/processing meanwhile, and the cloud copy survives local eviction.
-    if gcs_storage.gcs_enabled():
-        _t = asyncio.create_task(_gcs_offload_original(
-            str(LOCAL_STORAGE_DIR / result["path"]), result["path"]))
-        _bg_offload_tasks.add(_t)
-        _t.add_done_callback(_bg_offload_tasks.discard)
     return await db.projects.find_one({"project_id": project_id}, {"_id": 0})
 
 # Upload actor voice
@@ -3920,8 +3959,14 @@ Only output translations, nothing else.{timing_note}{build_translation_glossary(
                 if idx < len(chunk):
                     # drop an echoed "[3.2s, max 45 characters]" prefix if the model copied it
                     trans = re.sub(r"^\[[^\]]*\]\s*", "", m.group(2)).strip()
-                    segments[chunk_start + idx]["translated"] = trans
-                    segments[chunk_start + idx].pop("translated_long", None)
+                    seg = segments[chunk_start + idx]
+                    if trans != (seg.get("translated") or "").strip():
+                        seg["audio_path"] = None   # its saved clip speaks the old translation
+                        if seg.pop("speed_auto", None):
+                            seg["speed"] = 1.0
+                        seg.pop("overflow_s", None)
+                    seg["translated"] = trans
+                    seg.pop("translated_long", None)
             # Second pass: lines still clearly too long for their time get shortened
             too_long = []
             for i in range(chunk_start, chunk_end):
@@ -3938,6 +3983,7 @@ Only output translations, nothing else.{timing_note}{build_translation_glossary(
                 for i, new in shorter.items():
                     segments[i]["translated_long"] = segments[i].get("translated")
                     segments[i]["translated"] = new
+                    segments[i]["audio_path"] = None
                 logger.info(f"Translation fit: {len(too_long)} line(s) over their time budget, {len(shorter)} shortened")
             queue_status[project_id]["progress"] = chunk_end
             logger.info(f"Translation chunk: {chunk_end}/{len(segments)} done")
@@ -3947,6 +3993,7 @@ Only output translations, nothing else.{timing_note}{build_translation_glossary(
                 "segments": segments,
                 "status": "translated",
                 "target_language": target_language,
+                "audio_mix_dirty": True,
                 "updated_at": datetime.now(timezone.utc).isoformat()
             }}
         )
@@ -4901,6 +4948,7 @@ async def _fix_overlaps_core(project_id: str, project: dict, req: "FixOverlapsRe
     import math
     from pydub import AudioSegment
     segments = project.get("segments") or []
+    await asyncio.to_thread(restore_segment_clips, segments)
     target_lang = project.get("target_language", "km")
     cps = chars_per_sec_for(target_lang)
     max_speed = max(1.0, min(2.0, float(req.max_speed or CLONE_MAX_AUTO_SPEED)))
@@ -4961,6 +5009,7 @@ async def _fix_overlaps_core(project_id: str, project: dict, req: "FixOverlapsRe
                         fitted = await asyncio.to_thread(speed_up_audio, cached_audio, extra)
                         fname = f"seg_audio_{project_id}_{i}_{uuid.uuid4().hex[:6]}.mp3"
                         await asyncio.to_thread(lambda: fitted.export(os.path.join(str(LOCAL_STORAGE_DIR), fname), format="mp3"))
+                        mirror_local_file(fname)
                         s["audio_path"] = fname
                         new_len = len(fitted) / 1000.0
                     else:
@@ -4985,6 +5034,7 @@ async def _fix_overlaps_core(project_id: str, project: dict, req: "FixOverlapsRe
                             fitted = await asyncio.to_thread(speed_up_audio, cached_audio, extra)
                             fname = f"seg_audio_{project_id}_{i}_{uuid.uuid4().hex[:6]}.mp3"
                             await asyncio.to_thread(lambda: fitted.export(os.path.join(str(LOCAL_STORAGE_DIR), fname), format="mp3"))
+                            mirror_local_file(fname)
                             s["audio_path"] = fname
                             new_len = len(fitted) / 1000.0
                         else:
@@ -5002,6 +5052,7 @@ async def _fix_overlaps_core(project_id: str, project: dict, req: "FixOverlapsRe
         report.append(entry)
 
     shortened = 0
+    not_shortened = 0
     if to_shorten and not req.dry_run:
         src_name = LANGUAGE_NAMES.get(project.get("detected_language", "zh"), project.get("detected_language", "zh"))
         tgt_name = LANGUAGE_NAMES.get(target_lang, target_lang)
@@ -5012,15 +5063,17 @@ async def _fix_overlaps_core(project_id: str, project: dict, req: "FixOverlapsRe
             s = segments[i]
             nxt = next_line_start(segments, s)
             new = new_map.get(i)
-            if new:
-                if not s.get("translated_long"):
-                    s["translated_long"] = cur_text
-                s["translated"] = new
-                shortened += 1
-                by_index[i]["action"] = "shortened"
-                by_index[i]["new_chars"] = len(new)
-            else:
-                by_index[i]["action"] = "regenerate"   # AI could not shorten — re-voice and fit by speed
+            if not new:
+                # AI could not shorten — keep the existing text AND clip untouched (nothing lost)
+                by_index[i]["action"] = "not_shortened"
+                not_shortened += 1
+                continue
+            if not s.get("translated_long"):
+                s["translated_long"] = cur_text
+            s["translated"] = new
+            shortened += 1
+            by_index[i]["action"] = "shortened"
+            by_index[i]["new_chars"] = len(new)
             s["audio_path"] = None                      # voice it again with the new text
             if s.get("speed_auto"):
                 s["speed"] = 1.0
@@ -5047,6 +5100,7 @@ async def _fix_overlaps_core(project_id: str, project: dict, req: "FixOverlapsRe
         "overlapping": overlapping,
         "sped_up": sped_up,
         "shortened": shortened,
+        "not_shortened": not_shortened,
         "to_regenerate": len(to_shorten),
         "ends_fixed": ends_fixed,
         "tight": sum(1 for e in report if e["action"] == "tight"),
@@ -5214,7 +5268,7 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             vox_ref_path = None
             if vox_ref:
                 vox_ref_path = os.path.join(str(LOCAL_STORAGE_DIR), vox_ref) if not os.path.isabs(vox_ref) else vox_ref
-                if not os.path.exists(vox_ref_path):
+                if not os.path.exists(vox_ref_path) and not (not os.path.isabs(vox_ref) and await asyncio.to_thread(ensure_local, vox_ref)):
                     vox_ref_path = None
             # If still no reference audio → auto-extract one from the source video
             # using the actor's longest segment. This lets VoxCPM clone the
@@ -5416,6 +5470,7 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     audio_path = os.path.join(str(LOCAL_STORAGE_DIR), audio_filename)
     with open(audio_path, "wb") as f:
         f.write(buf.getvalue())
+    mirror_local_file(audio_filename)
     
     # Update segment with audio path + extended end time
     segments[segment_idx]["audio_path"] = audio_filename
@@ -5638,7 +5693,7 @@ async def extract_background_endpoint(project_id: str, authorization: str = Head
                 None, _ctx_run(lambda: extract_background_audio(tmp_video, project_id=project_id))
             )
             try: os.unlink(tmp_video)
-            except: pass
+            except Exception: pass
             
             if bg_bytes:
                 bg_filename = f"bg_audio_{project_id}_{uuid.uuid4().hex[:6]}.wav"
@@ -5755,6 +5810,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             last_end = max(seg.get("end", 0) for seg in segments)
             total_duration_ms = int((last_end + 2) * 1000)
 
+        await asyncio.to_thread(restore_segment_clips, segments)   # saved clips missing after a redeploy
         custom_pairs, tts_segments = separate_custom_and_tts_segments(segments, actor_voice_map)
 
         # Build actor provider map (edge vs gcloud vs gemini vs kiri)
@@ -5925,7 +5981,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                 vox_ref_path = None
                 if vox_ref:
                     vox_ref_path = os.path.join(str(LOCAL_STORAGE_DIR), vox_ref) if not os.path.isabs(vox_ref) else vox_ref
-                    if not os.path.exists(vox_ref_path):
+                    if not os.path.exists(vox_ref_path) and not (not os.path.isabs(vox_ref) and await asyncio.to_thread(ensure_local, vox_ref)):
                         vox_ref_path = None
                 # Auto-extract a reference clip from the source video if neither the
                 # segment override nor the actor has one yet — so VoxCPM cloning works
@@ -6106,7 +6162,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     logger.warning(f"MMS TTS failed: {e}, falling back to Edge TTS")
                     if os.path.exists(tts_path):
                         try: os.unlink(tts_path)
-                        except: pass
+                        except Exception: pass
                     voice_id = None  # Reset so Edge TTS uses default voice
             
             # Edge TTS — segment override wins, else actor gender-based default
@@ -6193,6 +6249,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
             try:
                 _fname = f"seg_audio_{project_id}_{_seg.get('id', 'x')}_{uuid.uuid4().hex[:6]}.mp3"
                 await asyncio.to_thread(lambda a=_audio, f=_fname: a.export(os.path.join(str(LOCAL_STORAGE_DIR), f), format="mp3"))
+                mirror_local_file(_fname)
                 _seg["audio_path"] = _fname
             except Exception as _e:
                 logger.warning(f"Could not save clip for segment {_seg.get('id')}: {_e}")
@@ -6549,24 +6606,23 @@ async def download_file(path: str, request: Request, authorization: str = Header
     user = await get_current_user(auth_header)
     if user.user_id not in path:
         raise HTTPException(status_code=403, detail="Access denied")
+    from pathlib import Path as _P
+    if path.startswith("/") or ".." in _P(path).parts:
+        raise HTTPException(status_code=400, detail="Invalid path")
 
     # Resolve absolute path. We use the LOCAL_STORAGE_DIR for direct file
     # streaming so we can serve byte ranges efficiently.
-    from pathlib import Path as _P
     abs_path = _P(str(LOCAL_STORAGE_DIR)) / path
     if not abs_path.exists() or not abs_path.is_file():
-        # Local working copy is gone (evicted by the cleanup sweep) — serve
-        # straight from cloud storage via a short-lived signed URL. The browser
-        # streams from GCS with native HTTP Range support, so <video> seeking
-        # and progressive preview still work without using the server's disk.
-        if gcs_storage.gcs_enabled() and gcs_storage.exists(path):
+        # Local working copy is gone (cleanup sweep / redeploy). GCS: redirect to a
+        # short-lived signed URL. Emergent storage (no signed URLs): pull it back into
+        # the local cache, then stream it below with normal Range support.
+        url = cloud_storage.signed_url(path)
+        if url and cloud_storage.exists(path):
             from starlette.responses import RedirectResponse
-            return RedirectResponse(url=gcs_storage.signed_url(path), status_code=302)
-        # Fall back to the get_object abstraction if cloud isn't configured.
-        try:
-            data, content_type = get_object(path)
-            return Response(content=data, media_type=content_type, headers={"Accept-Ranges": "bytes"})
-        except Exception:
+            return RedirectResponse(url=url, status_code=302)
+        ok = await asyncio.to_thread(cloud_storage.download_to, path, str(abs_path))
+        if not ok or not abs_path.is_file():
             raise HTTPException(status_code=404, detail="File not found")
 
     # Detect content-type from extension
@@ -7335,6 +7391,7 @@ async def ensure_actor_voxcpm_reference(project: dict, actor: dict, segments: li
             {"$set": {"actors.$.voxcpm_reference_audio": rel_path}},
         )
         actor["voxcpm_reference_audio"] = rel_path
+        mirror_local_file(rel_path)
         total = sum(c[1] for c in chosen_clips)
         logger.info(f"Auto-extracted+denoised VoxCPM reference for actor '{speaker}': {rel_path} ({total:.1f}s from {len(chosen_clips)} segment(s))")
     except Exception as e:
@@ -8377,7 +8434,7 @@ Return ONLY a JSON array: [{{"start": 10.0, "end": 40.0, "reason": "..."}}]""")
             start_i = result.index("[")
             end_i = result.rindex("]") + 1
             clips_data = json.loads(result[start_i:end_i])
-        except:
+        except Exception:
             # Fallback: evenly spaced clips
             step = duration / (clip_count + 1)
             clips_data = [{"start": round(step * (i+1) - clip_duration/2, 1), "end": round(step * (i+1) + clip_duration/2, 1)} for i in range(clip_count)]
@@ -8750,7 +8807,10 @@ async def colab_keepalive_loop():
 
 @app.on_event("startup")
 async def startup():
-    logger.info("Storage initialized (local)")
+    backend = await asyncio.to_thread(cloud_storage.backend_name)
+    logger.info(f"Storage initialized (local cache + cloud copy: {backend})")
+    if backend != "local":
+        asyncio.create_task(backfill_cloud_copies())
     # Preload SpeechBrain ONLY if explicitly enabled (PRELOAD_SPEAKER_MODEL=true).
     # By default we DON'T preload, because speaker diarization is offloaded to the
     # user's own Colab GPU — eagerly importing torch + loading the ECAPA model at
@@ -8772,6 +8832,47 @@ async def startup():
     # have been inactive beyond MEDIA_RETENTION_HOURS, plus stale tools outputs.
     # Whole-project deletion (auto_cleanup_old_projects, below) stays DISABLED.
     asyncio.create_task(auto_cleanup_old_media())
+
+
+async def backfill_cloud_copies():
+    """One-time copy of files saved before cloud storage was on (projects' media,
+    per-line clips, recordings, actor references, voice library). Projects get
+    cloud_synced=True when done, so later restarts skip them."""
+    await asyncio.sleep(20)
+    copied = 0
+    try:
+        def _paths(p):
+            out = [p.get(f) for f in _MEDIA_FIELDS]
+            for s in p.get("segments") or []:
+                out += [s.get("audio_path"), s.get("custom_audio")]
+            for a in p.get("actors") or []:
+                out += [a.get("custom_voice"), a.get("voxcpm_reference_audio")]
+            return [x for x in out if isinstance(x, str) and x and not os.path.isabs(x)]
+
+        async for p in db.projects.find({"cloud_synced": {"$ne": True}}, {"_id": 0, "project_id": 1, "segments": 1, "actors": 1, **{f: 1 for f in _MEDIA_FIELDS}}):
+            all_ok = True
+            for rel in _paths(p):
+                local = LOCAL_STORAGE_DIR / rel
+                if not local.is_file():
+                    continue      # nothing local to copy (already evicted / never saved)
+                if await asyncio.to_thread(cloud_storage.exists, rel):
+                    continue
+                if await asyncio.to_thread(cloud_storage.upload_file, str(local), rel):
+                    copied += 1
+                else:
+                    all_ok = False
+            if all_ok:
+                await db.projects.update_one({"project_id": p["project_id"]}, {"$set": {"cloud_synced": True}})
+        async for v in db.voice_library.find({"cloud_synced": {"$ne": True}}, {"_id": 0, "voice_id": 1, "audio_path": 1}):
+            rel = v.get("audio_path")
+            if rel and (LOCAL_STORAGE_DIR / rel).is_file() and not await asyncio.to_thread(cloud_storage.exists, rel):
+                if not await asyncio.to_thread(cloud_storage.upload_file, str(LOCAL_STORAGE_DIR / rel), rel):
+                    continue
+                copied += 1
+            await db.voice_library.update_one({"voice_id": v["voice_id"]}, {"$set": {"cloud_synced": True}})
+        logger.info(f"Cloud backfill done: {copied} file(s) copied")
+    except Exception as e:
+        logger.warning(f"Cloud backfill stopped: {e}")
 
 
 async def auto_cleanup_old_media():
@@ -8803,7 +8904,7 @@ async def _media_cleanup_sweep(retention_hours: float, user_id: str = None) -> i
     freed = 0
     try:
         cutoff_str = (datetime.now(timezone.utc) - timedelta(hours=retention_hours)).isoformat()
-        gcs_on = gcs_storage.gcs_enabled()
+        gcs_on = cloud_storage.enabled()
         query = {
             "updated_at": {"$lt": cutoff_str},
             "$or": [{f: {"$nin": [None, ""]}} for f in _MEDIA_FIELDS],
@@ -8819,9 +8920,20 @@ async def _media_cleanup_sweep(retention_hours: float, user_id: str = None) -> i
         for proj in stale:
             unset = {}
             evicted_any = False
+            kept_any = False
             for f in _MEDIA_FIELDS:
                 p = proj.get(f)
                 if p:
+                    if gcs_on:
+                        # Never drop the local copy until a cloud copy is confirmed.
+                        local = LOCAL_STORAGE_DIR / p
+                        safe = await asyncio.to_thread(cloud_storage.exists, p)
+                        if not safe and local.is_file():
+                            safe = await asyncio.to_thread(cloud_storage.upload_file, str(local), p)
+                        if not safe and local.is_file():
+                            kept_any = True
+                            logger.warning(f"Cleanup kept {p}: no cloud copy yet")
+                            continue
                     try:
                         # With cloud storage on, drop ONLY the local working copy
                         # (keep the durable cloud copy); otherwise delete for good.
@@ -8832,7 +8944,7 @@ async def _media_cleanup_sweep(retention_hours: float, user_id: str = None) -> i
                     if not gcs_on:
                         unset[f] = ""
             proj_dir = LOCAL_STORAGE_DIR / APP_NAME / "uploads" / str(proj.get("user_id", "")) / str(proj.get("project_id", ""))
-            if proj_dir.is_dir():
+            if proj_dir.is_dir() and not kept_any:
                 try:
                     import shutil
                     shutil.rmtree(proj_dir)
@@ -8841,7 +8953,7 @@ async def _media_cleanup_sweep(retention_hours: float, user_id: str = None) -> i
             if gcs_on:
                 # Media still available from the cloud — NOT expired; just mark
                 # the local cache as evicted so we don't re-sweep it every pass.
-                if evicted_any:
+                if evicted_any and not kept_any:
                     await db.projects.update_one(
                         {"project_id": proj["project_id"]},
                         {"$set": {"local_evicted": True}},

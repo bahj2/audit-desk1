@@ -251,3 +251,26 @@ Build a video/audio dubbing platform with AI transcription, translation, TTS voi
 - [x] USER re-added HF_TOKEN (NEW token, account Sambath1222, log "***SdJojW"), COLAB_GPU_URL, COLAB_GPU_SECRET via secure card. Colab LIVE on Tesla T4 with the UPDATED notebook (/health: diarizers nemotron+pyannote, voxpocket:true); keep-alive WARM.
 - [x] REAL VoxPocket on Colab verified: design 200 in 7.9 s GPU (4.0 s audio, ~320 Hz female), clone 200 in 5.1 s GPU (~145 Hz male vs 136 Hz ref).
 - [ ] Keys still not restored (optional): GEMINI_TTS_API_KEY, GOOGLE_CLOUD_TTS_API_KEY.
+
+### Session 2026-11-29 (b) — Overlapping cloned voices (user bug: proj_7ea157c0c2c1 at 2:17)
+- [x] Root cause: clone lines (VoxPocket/VoxCPM2/Kiri clone) stretched their end over the next speaker's line; translations had no time budget (Khmer ~2x the slot). Measured on the real project: 33/55 lines overlap, 52.1 s total, worst 7 s.
+- [x] fit_clone_to_next_line(): clip running into the next line is sped up (total max 1.3x, seg.speed + speed_auto), remainder stored as overflow_s (never cut). Used by Generate Audio + per-line Regenerate.
+- [x] Translation gives each line its seconds + Khmer char budget; lines >1.2x budget get an AI "shorten" pass (translated_long keeps the old text). Re-translating clears the changed lines' saved clips + marks the mix dirty.
+- [x] POST /api/projects/{id}/fix-overlaps {dry_run} → background job + GET /api/fix-overlaps-job/{job_id} (proxy cuts at 60 s). If the AI can't shorten a line, its text and clip are kept (not_shortened) and the UI warns instead of claiming success.
+- [x] Generate Audio saves each real clone clip as seg.audio_path (not fallbacks) → Smart re-voices only changed lines; speaker change in the line table drops the saved clip.
+- [x] _ThreadedLlmChat: emergentintegrations LlmChat.send_message calls blocking litellm.completion → froze the whole server during every AI call; now runs in a worker thread.
+- [x] Editor: "✂️ Fix overlapping voices" button + live count, per-line badges (shortened/undo, auto speed, still over); Translate polls if the proxy cuts the request; Generate poll no longer treats the old dubbed_audio_path as finished.
+- [x] Real Colab VoxPocket on copy proj-overlap-copy: 33 lines/52.1 s → 1 line/0.5 s (line 11 — speakers overlap in the source).
+- [x] Testing: .emergent/testing/reports/iteration_1 (48 review findings, mostly pre-existing). Fixed: R-BUG-002, 011, 019, 045.
+- [ ] Open (pre-existing, from review): /api/files path check + project delete unlinks arbitrary paths (security); cached clone clips trimmed to end-start before mix (R-BUG-023); Auto-Sync speed doesn't clear saved clips (R-BUG-024); copy-delete removes shared media (R-BUG-013); 6 h media cleanup without cloud storage (R-BUG-009).
+- [ ] User's real project proj_7ea157c0c2c1 NOT modified — user clicks "Fix overlapping voices" there.
+- [ ] VoxPocket v6 price: no public price found; current VoxPocket-TTS-Khmer is free (Apache-2.0).
+
+### Session 2026-11-29 (c) — Media moved to Emergent cloud storage (user approved)
+- [x] backend/emergent_storage.py (Emergent object storage: init once, PUT/GET streamed, exists via streamed GET, no delete/signed URLs) + backend/cloud_storage.py selector (GCS if GCS_* configured, else Emergent; exists() cached 10 min/1 min).
+- [x] Local disk = working cache, cloud = durable copy. put_object: cloud first, then local cache. Big uploads stream to a temp file → cloud (videos after faststart) → moved into the cache before the response.
+- [x] Restore on demand: get_object, GET /api/files (pulls back then serves with Range; path traversal now 400), saved per-line clips (restore_segment_clips before Generate / Fix overlaps), clone references (ensure_local). Per-line clips + auto references mirrored via mirror_local_file.
+- [x] Project GET no longer clears dubbed paths when only the local copy is gone. Cleanup sweep evicts local copies ONLY after the cloud copy is confirmed (uploads it if missing), never marks media expired while cloud is on.
+- [x] Startup backfill copied existing files (66 in preview) and sets cloud_synced on projects / voice_library.
+- [x] Self-tested with real storage: upload → local removed → /files 200 + Range 206, identical bytes; 42 removed clips restored by Fix overlaps; cleanup-now keeps paths, local_evicted=True, file restored.
+- [ ] Emergent storage has no delete API: deleted projects' cloud objects stay (DB is the source of truth).
