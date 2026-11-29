@@ -195,11 +195,16 @@ class DirectGeminiChat:
         return resp.text or ""
 
 
+_llm_slot = asyncio.Semaphore(int(os.environ.get("LLM_MAX_CONCURRENCY", "1")))
+
+
 class _ThreadedLlmChat:
     """emergentintegrations' LlmChat.send_message() is `async` but calls the BLOCKING
     litellm.completion() inside, which froze the whole server (every request, polls,
     keep-alive) for the length of each AI call — a 50-line translation chunk ≈ 60 s.
-    Run each call on a worker thread with its own event loop instead."""
+    Run each call on a worker thread with its own event loop instead.
+    The universal key allows ONE request at a time (429 concurrent_request_limit), so
+    calls queue on _llm_slot and a 429 is retried after a short wait."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -212,8 +217,27 @@ class _ThreadedLlmChat:
         self._inner.with_params(**k)
         return self
 
+    async def _call(self, method, user_message):
+        for attempt in range(6):
+            history = list(getattr(self._inner, "messages", []) or [])
+            async with _llm_slot:
+                try:
+                    return await asyncio.to_thread(asyncio.run, getattr(self._inner, method)(user_message))
+                except Exception as e:
+                    msg = str(e)
+                    busy = "concurrent_request_limit" in msg or "CONCURRENCY_REQUEST_LIMIT" in msg or "429" in msg
+                    if not busy or attempt == 5:
+                        raise
+                    self._inner.messages = history      # failed call left the user message in history
+            wait = 4 * (attempt + 1)
+            logger.warning(f"AI key busy (429) — retrying in {wait}s (attempt {attempt + 1}/5)")
+            await asyncio.sleep(wait)
+
     async def send_message(self, user_message):
-        return await asyncio.to_thread(asyncio.run, self._inner.send_message(user_message))
+        return await self._call("send_message", user_message)
+
+    async def send_message_multimodal_response(self, user_message):
+        return await self._call("send_message_multimodal_response", user_message)
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
