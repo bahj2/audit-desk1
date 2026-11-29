@@ -1091,13 +1091,38 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Proxy-safe errors (502/504 -> 503) + VoxPocket default for Khmer + model-aware clone error text"
-    - "Voice picker starts on VoxPocket for Khmer projects (VoxCPM2 for other languages; existing clones keep their model)"
+    - "Overlapping cloned voices (user bug: proj_7ea157c0c2c1 at 2:17 two speakers talk at once)"
   stuck_tasks: []
   test_all: false
   test_priority: "current_focus"
 
 agent_communication:
+  - agent: "main"
+    message: |
+      OVERLAP FIX (user bug: Khmer VoxPocket clones talk over each other, e.g. 2:17 in proj_7ea157c0c2c1).
+      Root cause: clone lines (VoxPocket/VoxCPM2/Kiri clone) stretched their end time over the next line when the
+      voice ran long; translations had no time budget (Khmer ~2x longer than the slot).
+      Changes (backend/server.py):
+        - fit_clone_to_next_line(): a clone clip that runs into the NEXT line (any speaker) is sped up (total speed max 1.3x,
+          stored as seg.speed + seg.speed_auto=True); if still too long the remainder is stored as seg.overflow_s (never cut).
+          Last line / free space after it -> end just extends. Used by Generate Audio + per-line Regenerate.
+        - Translation (translate-segments + auto-process) gives the LLM each line's seconds + Khmer char budget; lines far
+          over budget get a 2nd "shorten" pass. Fresh translations drop translated_long.
+        - NEW POST /api/projects/{id}/fix-overlaps {dry_run?:bool}: dry_run -> inline report; else background job
+          {status:"processing", job_id}; poll GET /api/fix-overlaps-job/{job_id} -> {status:"in_progress"} | final report
+          {status:"ok", checked, overlapping, sped_up, shortened, tight, ends_fixed, needs_voice, lines[], segments[]}.
+          Shortened lines keep the old text in seg.translated_long and lose audio_path (re-voiced next Generate).
+        - Generate Audio now SAVES each freshly cloned clip as seg.audio_path (only real clone successes, not fallbacks),
+          so "Smart" re-voices only changed lines and fix-overlaps measures real lengths.
+        - _ThreadedLlmChat: emergentintegrations LlmChat.send_message calls blocking litellm.completion -> it froze the whole
+          server for every AI call (60s+). Now run in a worker thread; server must stay responsive during translation/fix.
+      Frontend (Editor.jsx): "✂️ Fix overlapping voices" button (data-testid fix-overlaps-btn) with live count badge
+      (overlap-count-badge); runs the job, polls, toasts, then auto-runs Generate Audio (Smart). Per-line badges:
+      seg-shortened-{idx} (click = undo, restores translated_long), seg-autospeed-{idx}, seg-overflow-{idx}.
+      Translate button: if the proxy cuts the long request, it now polls the project until status translated/error.
+      Main agent already verified with the REAL Colab on the copy: overlaps 33 lines/52.1s -> 1 line/0.5s (line 11, source
+      speakers overlap). Mock: /tmp/mock_vp_seconds makes the mock VoxPocket return N-second clips.
+      Test data: proj-overlap-copy (voxpocket@test.com, re-seed with scripts/seed_overlap_copy.py). NEVER touch proj_7ea157c0c2c1.
   - agent: "main"
     message: |
       NEW feature to test: Google Cloud Storage (GCS) offload for uploaded media. Full details + exact

@@ -51,8 +51,19 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             import struct
-            sr, n = 44100, 44100
-            data = b"\x00\x00" * n
+            import math
+            sr = 44100
+            # Clip length: 1 s, or the seconds written in /tmp/mock_vp_seconds (lets
+            # tests make a "too long" Khmer line to exercise fit-to-next-line).
+            secs = 1.0
+            try:
+                with open("/tmp/mock_vp_seconds") as fh:
+                    secs = max(0.2, min(30.0, float(fh.read().strip())))
+            except Exception:
+                pass
+            n = int(sr * secs)
+            # soft 220 Hz tone (not silence, so loudness normalisation behaves like speech)
+            data = b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 220 * k / sr))) for k in range(n))
             hdr = (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " +
                    struct.pack("<IHHIIHH", 16, 1, 1, sr, sr * 2, 2, 16) +
                    b"data" + struct.pack("<I", len(data)))

@@ -272,12 +272,37 @@ const Editor = () => {
     const langName = OUTPUT_LANGUAGES[targetLanguage]?.name || "Khmer";
     setProcessingMsg(`Translating to ${langName}...`);
     startProgressPoll();
+    // Long videos (and the "fit each line to its time" pass) can outlast the 60 s
+    // proxy limit while the server keeps translating — then wait for the result.
+    const waitForTranslation = async () => {
+      for (let i = 0; i < 300; i++) { // up to 15 min
+        await new Promise(res => setTimeout(res, 3000));
+        try {
+          const p = await axios.get(`${API}/projects/${projectId}`, { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 });
+          if (p.data?.status === "error") return false;
+          if (p.data?.status && p.data.status !== "translating") {
+            setProject(p.data); setSegments(p.data.segments || []);
+            return true;
+          }
+        } catch { /* keep waiting */ }
+      }
+      return false;
+    };
     try {
       const r = await axios.post(`${API}/projects/${projectId}/translate-segments?target_language=${targetLanguage}`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 900000 });
       setProject(r.data); setSegments(r.data.segments || []);
       toast.success(`Translation to ${langName} complete!`);
       sendNotification("VoxiDub", `Translation to ${langName} complete!`);
-    } catch { toast.error("Translation failed"); }
+    } catch (e) {
+      const status = e.response?.status;
+      const transient = !e.response || e.code === "ECONNABORTED" || e.code === "ERR_NETWORK" || [502, 503, 504].includes(status);
+      if (transient && await waitForTranslation()) {
+        toast.success(`Translation to ${langName} complete!`);
+        sendNotification("VoxiDub", `Translation to ${langName} complete!`);
+      } else {
+        toast.error("Translation failed");
+      }
+    }
     finally { setProcessingMsg(null); stopProgressPoll(); }
   };
 
@@ -438,6 +463,68 @@ const Editor = () => {
       setProcessingMsg(null);
     }
   };
+
+  // Lines whose voice runs past the start of the next line (any speaker).
+  const overlapCount = (() => {
+    const spoken = segments
+      .filter(s => (s.translated || "").trim() || s.custom_audio || s.audio_path)
+      .map(s => ({ start: parseFloat(s.start) || 0, end: parseFloat(s.end) || 0 }))
+      .sort((a, b) => a.start - b.start);
+    let n = 0;
+    for (let i = 0; i + 1 < spoken.length; i++) {
+      const nxt = spoken.slice(i + 1).find(x => x.start > spoken[i].start + 0.05);
+      if (nxt && spoken[i].end > nxt.start + 0.05) n++;
+    }
+    return n;
+  })();
+
+  // Fix overlapping voices: a line that runs into the next speaker gets a little more
+  // speed (max 1.3x, shown in its speed menu) or — if far too long — a shorter AI
+  // translation that fits its time. Then only the changed lines are voiced again.
+  const fixOverlaps = async () => {
+    if (!segments.some(s => s.translated)) {
+      toast.error("Translate the segments first, then fix overlaps.");
+      return;
+    }
+    const headers = { Authorization: `Bearer ${token}` };
+    setProcessingMsg("Checking for overlapping voices…");
+    let data = null;
+    try {
+      const r = await axios.post(`${API}/projects/${projectId}/fix-overlaps`, {}, { headers, timeout: 60000 });
+      data = r.data;
+      if (data?.status === "processing" && data.job_id) {
+        setProcessingMsg("Fixing overlapping voices… (AI is shortening the long lines)");
+        for (let i = 0; i < 200 && data?.status !== "ok"; i++) {
+          await new Promise(res => setTimeout(res, 3000));
+          try {
+            const j = await axios.get(`${API}/fix-overlaps-job/${data.job_id}`, { headers, timeout: 15000 });
+            if (j.data?.status !== "in_progress") data = j.data;
+          } catch (pe) {
+            if (pe.response?.status === 404 || pe.response?.status === 500) throw pe;
+          }
+        }
+      }
+      if (data?.status !== "ok") throw new Error("it took too long — refresh the page and try again");
+      if (data.segments) setSegments(data.segments);
+    } catch (e) {
+      toast.error("Fix overlaps failed: " + (e.response?.data?.detail || e.message || ""), { duration: 6000 });
+      setProcessingMsg(null);
+      return;
+    }
+    setProcessingMsg(null);
+    const { overlapping = 0, sped_up = 0, shortened = 0, tight = 0, ends_fixed = 0 } = data;
+    if (!overlapping && !ends_fixed) {
+      toast.success("No overlapping voices — every line ends before the next one starts.");
+      return;
+    }
+    toast.success(
+      `Fixed ${overlapping} overlapping line${overlapping === 1 ? "" : "s"}: ${shortened} shortened, ${sped_up} sped up a little` +
+      `${tight ? `, ${tight} very tight` : ""}. Rebuilding the audio…`,
+      { duration: 7000 }
+    );
+    await generateAudio(false);
+  };
+
 
   // One-click "Upgrade & Generate with my Clone" flow:
   //   1. User uploads reference audio via VoxCPM2 in Voice Picker
@@ -1463,11 +1550,29 @@ const Editor = () => {
     if (field === "translated" || field === "style" || field === "speed") {
       updated[idx].audio_path = null;
     }
+    // A speed picked by hand is the user's choice, not an automatic "fit" speed
+    if (field === "speed") delete updated[idx].speed_auto;
     setSegments(updated);
     setSaveStatus("saving");
     try {
       await axios.patch(`${API}/projects/${projectId}`, { segments: updated }, { headers: { Authorization: `Bearer ${token}` } });
       setSaveStatus("saved");
+    } catch { setSaveStatus("error"); }
+  };
+
+  // Undo "Fix overlaps" shortening for one line: bring back the longer translation.
+  const restoreLongTranslation = async (idx) => {
+    const updated = [...segments];
+    const s = updated[idx];
+    if (!s?.translated_long) return;
+    updated[idx] = { ...s, translated: s.translated_long, audio_path: null };
+    delete updated[idx].translated_long;
+    setSegments(updated);
+    setSaveStatus("saving");
+    try {
+      await axios.patch(`${API}/projects/${projectId}`, { segments: updated }, { headers: { Authorization: `Bearer ${token}` } });
+      setSaveStatus("saved");
+      toast.success("Longer translation restored — Generate Audio to hear it");
     } catch { setSaveStatus("error"); }
   };
 
@@ -2587,6 +2692,21 @@ const Editor = () => {
 
             {segments.some(s => s.translated || s.custom_audio) && (
               <>
+                <button onClick={fixOverlaps} disabled={!!processingMsg} data-testid="fix-overlaps-btn"
+                  className={`w-full py-2.5 border text-xs font-semibold rounded-sm transition-all disabled:opacity-40 ${overlapCount > 0
+                    ? (d ? 'bg-rose-500/15 border-rose-500/50 text-rose-300 hover:bg-rose-500/25' : 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100')
+                    : (d ? 'bg-zinc-800/60 border-zinc-700 text-zinc-300 hover:bg-zinc-700' : 'bg-zinc-50 border-zinc-200 text-zinc-600 hover:bg-zinc-100')}`}>
+                  ✂️ Fix overlapping voices
+                  {overlapCount > 0 && (
+                    <span data-testid="overlap-count" className={`ml-1.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold ${d ? 'bg-rose-500/30 text-rose-200' : 'bg-rose-600 text-white'}`}>
+                      {overlapCount} line{overlapCount === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </button>
+                <p className={`text-[9px] text-center -mt-1 ${d?'text-zinc-500':'text-zinc-500'}`}>
+                  A line that runs into the next speaker gets a shorter translation or a little more speed (max 1.3x), then the audio is rebuilt
+                </p>
+
                 <button onClick={autoSyncTiming} disabled={!!processingMsg} data-testid="auto-sync-timing-btn"
                   className={`w-full py-2.5 border text-xs font-semibold rounded-sm transition-all disabled:opacity-40 ${d ? 'bg-sky-500/10 border-sky-500/40 text-sky-300 hover:bg-sky-500/20' : 'bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100'}`}>
                   🪄 Auto-Sync Timing (fit dub to original)
@@ -3381,6 +3501,30 @@ const Editor = () => {
                         <td className="px-3 py-2.5">
                           <input type="text" value={seg.translated || ""} onChange={(e) => updateSegment(idx, "translated", e.target.value)}
                             className={`w-full bg-transparent border-b border-transparent hover:border-black/10 focus:border-zinc-400 outline-none py-0.5 text-xs ${d?'text-zinc-300':'text-zinc-700/90'}`} />
+                          {(seg.translated_long || seg.speed_auto || seg.overflow_s > 0) && (
+                            <div className="flex flex-wrap gap-1 mt-0.5">
+                              {seg.translated_long && (
+                                <button type="button" data-testid={`seg-shortened-${idx}`}
+                                  title={`Shortened so it fits before the next line. Before: ${seg.translated_long}`}
+                                  onClick={() => restoreLongTranslation(idx)}
+                                  className={`text-[8px] px-1 rounded-sm border ${d ? 'border-sky-700/50 text-sky-300 hover:bg-sky-900/30' : 'border-sky-200 text-sky-700 hover:bg-sky-50'}`}>
+                                  ✂️ shortened to fit · undo
+                                </button>
+                              )}
+                              {seg.speed_auto && fmtSpeed(seg.speed) !== '1.0' && (
+                                <span data-testid={`seg-autospeed-${idx}`} title="Sped up a little so it ends before the next line starts"
+                                  className={`text-[8px] px-1 rounded-sm border ${d ? 'border-amber-700/50 text-amber-300' : 'border-amber-200 text-amber-700'}`}>
+                                  ⚡ fitted {fmtSpeed(seg.speed)}x
+                                </span>
+                              )}
+                              {seg.overflow_s > 0 && (
+                                <span data-testid={`seg-overflow-${idx}`} title="Still runs into the next line — make the translation shorter or press Fix overlapping voices"
+                                  className={`text-[8px] px-1 rounded-sm border ${d ? 'border-rose-700/50 text-rose-300' : 'border-rose-200 text-rose-700'}`}>
+                                  ⚠️ {Number(seg.overflow_s).toFixed(1)}s over next line
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2.5">
                           <select value={seg.speaker || ''} data-testid={`segment-speaker-${idx}`}

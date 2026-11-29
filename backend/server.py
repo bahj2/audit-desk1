@@ -17,6 +17,7 @@ import tempfile
 import json
 import asyncio
 import io
+import re
 import shutil
 import time
 
@@ -191,6 +192,30 @@ class DirectGeminiChat:
         return resp.text or ""
 
 
+class _ThreadedLlmChat:
+    """emergentintegrations' LlmChat.send_message() is `async` but calls the BLOCKING
+    litellm.completion() inside, which froze the whole server (every request, polls,
+    keep-alive) for the length of each AI call — a 50-line translation chunk ≈ 60 s.
+    Run each call on a worker thread with its own event loop instead."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def with_model(self, *a, **k):
+        self._inner.with_model(*a, **k)
+        return self
+
+    def with_params(self, **k):
+        self._inner.with_params(**k)
+        return self
+
+    async def send_message(self, user_message):
+        return await asyncio.to_thread(asyncio.run, self._inner.send_message(user_message))
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
 def make_llm_chat(api_key=None, session_id=None, system_message=""):
     """Factory used at every LLM call site. Priority:
     1) client's own Gemini key (GEMINI_API_KEY env, desktop mode) → DirectGeminiChat
@@ -198,7 +223,7 @@ def make_llm_chat(api_key=None, session_id=None, system_message=""):
     if GEMINI_API_KEY:
         return DirectGeminiChat(api_key=api_key, session_id=session_id, system_message=system_message)
     from emergentintegrations.llm.chat import LlmChat as _EmergentLlmChat
-    return _EmergentLlmChat(api_key=api_key or EMERGENT_LLM_KEY, session_id=session_id, system_message=system_message)
+    return _ThreadedLlmChat(_EmergentLlmChat(api_key=api_key or EMERGENT_LLM_KEY, session_id=session_id, system_message=system_message))
 
 
 if HF_TOKEN:
@@ -2135,6 +2160,189 @@ def apply_canvas_speed(audio, user_speed):
     return audio
 
 
+# ── Keep dubbed lines from talking over each other ─────────────────────────
+# Clone voices (VoxPocket / VoxCPM2 / Kiri clone) are never cut, so a Khmer line
+# that is longer than its slot used to stretch its end INTO the next speaker's
+# line and both voices played at once. These helpers keep each line inside the
+# time before the next line starts: first by short, time-aware translations,
+# then by raising THIS line's speed (shown in its speed menu) a little.
+CLONE_MAX_AUTO_SPEED = float(os.environ.get("CLONE_MAX_AUTO_SPEED", "1.3"))
+LINE_GAP_S = 0.1           # small breath kept before the next line starts
+KM_CHARS_PER_SEC = 14.0    # Khmer letters per second VoxPocket/VoxCPM speak (measured median ~16, p25 ~13)
+DEFAULT_CHARS_PER_SEC = 15.0
+
+
+def chars_per_sec_for(lang) -> float:
+    return KM_CHARS_PER_SEC if str(lang or "").strip().lower().startswith("km") else DEFAULT_CHARS_PER_SEC
+
+
+def _has_speech(seg) -> bool:
+    return bool((seg.get("translated") or "").strip() or (seg.get("original") or "").strip()
+                or seg.get("custom_audio") or seg.get("audio_path"))
+
+
+def next_line_start(segments, seg):
+    """Start time of the next spoken line (any speaker) after this one, or None."""
+    s0 = float(seg.get("start") or 0)
+    sid = seg.get("id")
+    best = None
+    for x in segments or []:
+        if x is seg or (sid is not None and x.get("id") == sid):
+            continue
+        if not _has_speech(x):
+            continue
+        xs = float(x.get("start") or 0)
+        if xs > s0 + 0.05 and (best is None or xs < best):
+            best = xs
+    return best
+
+
+def line_room_s(segments, seg):
+    """Seconds this line may speak before the next line starts (None = last line)."""
+    nxt = next_line_start(segments, seg)
+    if nxt is None:
+        return None
+    return max(0.0, nxt - float(seg.get("start") or 0) - LINE_GAP_S)
+
+
+def line_time_budget_s(segments, seg):
+    """Seconds a translation should fit in: its own slot plus up to 1 s of the
+    silence after it, never past the next line. None when there are no timestamps."""
+    start, end = float(seg.get("start") or 0), float(seg.get("end") or 0)
+    slot = end - start
+    if slot <= 0:
+        return None
+    room = line_room_s(segments, seg)
+    budget = slot + 1.0 if room is None else min(room, slot + 1.0)
+    return max(0.8, budget)
+
+
+def speed_up_audio(audio, factor: float):
+    """Pitch-preserving speed-up (ffmpeg atempo) that keeps the clip's sample rate."""
+    if factor <= 1.001:
+        return audio
+    try:
+        from pydub import AudioSegment as _AS
+        sr = int(audio.frame_rate or 44100)
+        ch = int(audio.channels or 1)
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_in:
+            audio.export(tmp_in.name, format="wav")
+            in_path = tmp_in.name
+        out_path = in_path.replace(".wav", "_fit.wav")
+        filters, rem = [], float(factor)
+        while rem > 2.0:
+            filters.append("atempo=2.0")
+            rem /= 2.0
+        filters.append(f"atempo={rem:.4f}")
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", in_path, "-af", ",".join(filters),
+               "-ar", str(sr), "-ac", str(ch), out_path]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        out = _AS.from_file(out_path) if (res.returncode == 0 and os.path.exists(out_path)) else None
+        for p in (in_path, out_path):
+            if os.path.exists(p):
+                os.unlink(p)
+        if out is not None and len(out) > 0:
+            return out
+    except Exception as e:
+        logger.warning(f"speed_up_audio failed, keeping original: {e}")
+    return audio
+
+
+def _seg_speed(seg) -> float:
+    try:
+        return float(seg.get("speed", 1.0) or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def fit_clone_to_next_line(audio_seg, seg, segments, max_auto_speed: float = None):
+    """Clone voices are never cut. If the clip would run into the NEXT line, raise
+    this line's speed just enough (rounded up to the 0.1 steps of the speed menu,
+    at most `max_auto_speed` in total) so it ends before the next person speaks.
+    Updates seg["end"], and seg["speed"] / seg["speed_auto"] when it sped up;
+    seg["overflow_s"] = seconds still overlapping (0 = fits). Returns (audio, info)."""
+    import math
+    max_auto = float(max_auto_speed or CLONE_MAX_AUTO_SPEED)
+    start = float(seg.get("start") or 0)
+    slot_end = float(seg.get("end") or start)
+    nxt = next_line_start(segments, seg)
+    room = None if nxt is None else max(0.0, nxt - start - LINE_GAP_S)
+    cur = _seg_speed(seg)
+    before_ms = len(audio_seg)
+    extra = 1.0
+    if room is not None and room >= 0.4 and before_ms > room * 1000 + 30:
+        need_total = cur * before_ms / (room * 1000.0)
+        total = min(max(cur, max_auto), math.ceil(need_total * 10 - 1e-6) / 10.0)
+        extra = total / cur if cur > 0 else 1.0
+        if extra > 1.005:
+            audio_seg = speed_up_audio(audio_seg, extra)
+            seg["speed"] = round(total, 2)
+            seg["speed_auto"] = True
+        else:
+            extra = 1.0
+    audio_ms = len(audio_seg)
+    base_end = min(slot_end, nxt) if nxt is not None else slot_end  # undo old over-long ends
+    end = max(base_end, start + audio_ms / 1000.0)
+    seg["end"] = round(end, 2)
+    overflow = round(max(0.0, end - nxt), 2) if nxt is not None else 0.0
+    if overflow > 0.05:
+        seg["overflow_s"] = overflow
+    else:
+        seg.pop("overflow_s", None)
+        overflow = 0.0
+    if extra > 1.0 or overflow:
+        logger.info(f"fit-to-next-line seg {seg.get('id')}: {before_ms}ms -> {audio_ms}ms "
+                    f"(speed x{extra:.2f}, room {room if room is None else round(room, 2)}s, overflow {overflow}s)")
+    return audio_seg, {"speed_extra": round(extra, 3), "overflow_s": overflow, "room_s": room}
+
+
+async def shorten_lines_to_fit(items: list, source_lang_name: str, target_lang_name: str,
+                               glossary: str = "", tag: str = "") -> dict:
+    """items: [(key, source_text, current_translation, max_chars)].
+    Asks the translation model for a SHORTER dubbing line that fits max_chars.
+    Returns {key: shorter_text} (only for lines that really got shorter)."""
+    from emergentintegrations.llm.chat import UserMessage
+    out = {}
+    for c0 in range(0, len(items), 40):
+        chunk = items[c0:c0 + 40]
+        chat = make_llm_chat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"shorten_{tag}_{uuid.uuid4().hex[:6]}",
+            system_message=(
+                f"You shorten {target_lang_name} lines for lip-synced video DUBBING.\n"
+                f"Each numbered item has the {source_lang_name} SOURCE, the CURRENT {target_lang_name} line, and "
+                f"the most characters allowed. Rewrite the CURRENT line so it has at most that many characters "
+                f"and can be spoken in the time of the source. Keep the meaning, names, tone and politeness level; "
+                f"use short everyday spoken {target_lang_name}; drop filler, repetition and anything not in the source.\n"
+                f"Return exactly one line per item: number, colon, the new {target_lang_name} line. Nothing else."
+                f"{glossary}"
+            ),
+        )
+        chat.with_model("gemini", "gemini-3.1-pro-preview")
+        prompt = "\n".join(
+            f"{n}: [max {mc} characters] SOURCE: {src} || CURRENT: {cur}"
+            for n, (_k, src, cur, mc) in enumerate(chunk)
+        )
+        try:
+            reply = await chat.send_message(UserMessage(text=prompt))
+        except Exception as e:
+            logger.warning(f"shorten_lines_to_fit: LLM call failed: {str(e)[:150]}")
+            continue
+        for line in (reply or "").strip().split("\n"):
+            m = re.match(r"^\s*(\d+)\s*[:：.)]\s*(.+)$", line)
+            if not m:
+                continue
+            n = int(m.group(1))
+            if n >= len(chunk):
+                continue
+            key, _src, cur, _mc = chunk[n]
+            new = re.sub(r"^\[[^\]]*\]\s*", "", m.group(2)).strip()
+            if new and len(new) < len(cur):
+                out[key] = new
+    return out
+
+
+
 # --- Constants ---
 TTS_BATCH_SIZE = 5
 TRANSLATE_CHUNK_SIZE = 50
@@ -3667,6 +3875,24 @@ async def translate_segments(project_id: str, target_language: str = Query("km")
         queue_status[project_id] = {"status": "processing", "step": "translating", "progress": 0, "total": len(segments), "started_at": _time.time()}
         
         # Chunk translation for long videos
+        # DUBBING-AWARE: every line carries its speaking time + a character budget
+        # (time before the next line × the voice's letters per second) so the
+        # translation can be spoken without running into the next speaker.
+        cps = chars_per_sec_for(target_language)
+        budgets = {}
+        for _i, _s in enumerate(segments):
+            _b = line_time_budget_s(segments, _s)
+            if _b:
+                budgets[_i] = (_b, max(6, int(round(_b * cps))))
+        timing_note = ""
+        if budgets:
+            timing_note = (
+                f"\nThis is for lip-synced voice DUBBING of a video. Before each line is [seconds, max characters]: "
+                f"how long the speaker talks and the most {target_lang_name} characters your translation may have so it "
+                f"can be spoken in that time. Stay within every limit: natural everyday spoken {target_lang_name}, short "
+                f"words, no filler, no repetition, nothing added — keep the meaning, names and tone. "
+                f"Do not copy the [..] part into your answer."
+            )
         for chunk_start in range(0, len(segments), TRANSLATE_CHUNK_SIZE):
             chunk_end = min(chunk_start + TRANSLATE_CHUNK_SIZE, len(segments))
             chunk = segments[chunk_start:chunk_end]
@@ -3676,22 +3902,43 @@ async def translate_segments(project_id: str, target_language: str = Query("km")
                 session_id=f"translate_seg_{project_id}_{uuid.uuid4().hex[:6]}",
                 system_message=f"""You are a {source_lang_name} to {target_lang_name} translator. Translate each numbered {source_lang_name} line to {target_lang_name}.
 Return translations in exact same format: number followed by {target_lang_name} translation.
-Only output translations, nothing else.{build_translation_glossary(project.get("actors", [])) if target_language == "km" else ""}"""
+Only output translations, nothing else.{timing_note}{build_translation_glossary(project.get("actors", [])) if target_language == "km" else ""}"""
             )
             # Gemini 3.1 Pro — best for Khmer/Asian languages, cheaper than GPT
             chat.with_model("gemini", "gemini-3.1-pro-preview")
-            input_text = "\n".join([f"{i}: {s['original']}" for i, s in enumerate(chunk)])
+            def _fmt(i, s):
+                b = budgets.get(chunk_start + i)
+                return f"{i}: [{b[0]:.1f}s, max {b[1]} characters] {s['original']}" if b else f"{i}: {s['original']}"
+            input_text = "\n".join([_fmt(i, s) for i, s in enumerate(chunk)])
             translations = await chat.send_message(UserMessage(text=input_text))
             lines = translations.strip().split("\n")
             for line in lines:
-                if ":" in line:
-                    try:
-                        idx_str, trans = line.split(":", 1)
-                        idx = int(idx_str.strip())
-                        if idx < len(chunk):
-                            segments[chunk_start + idx]["translated"] = trans.strip()
-                    except (ValueError, IndexError):
-                        pass
+                m = re.match(r"^\s*(\d+)\s*[:：]\s*(.*)$", line)
+                if not m:
+                    continue
+                idx = int(m.group(1))
+                if idx < len(chunk):
+                    # drop an echoed "[3.2s, max 45 characters]" prefix if the model copied it
+                    trans = re.sub(r"^\[[^\]]*\]\s*", "", m.group(2)).strip()
+                    segments[chunk_start + idx]["translated"] = trans
+                    segments[chunk_start + idx].pop("translated_long", None)
+            # Second pass: lines still clearly too long for their time get shortened
+            too_long = []
+            for i in range(chunk_start, chunk_end):
+                b = budgets.get(i)
+                t = (segments[i].get("translated") or "").strip()
+                if b and t and len(t) > b[1] * 1.2:
+                    too_long.append((i, segments[i].get("original") or "", t, b[1]))
+            if too_long:
+                shorter = await shorten_lines_to_fit(
+                    too_long, source_lang_name, target_lang_name,
+                    glossary=build_translation_glossary(project.get("actors", [])) if target_language == "km" else "",
+                    tag=project_id,
+                )
+                for i, new in shorter.items():
+                    segments[i]["translated_long"] = segments[i].get("translated")
+                    segments[i]["translated"] = new
+                logger.info(f"Translation fit: {len(too_long)} line(s) over their time budget, {len(shorter)} shortened")
             queue_status[project_id]["progress"] = chunk_end
             logger.info(f"Translation chunk: {chunk_end}/{len(segments)} done")
         await db.projects.update_one(
@@ -4588,6 +4835,227 @@ async def auto_sync_timing(project_id: str, req: Optional[AutoSyncRequest] = Non
     }
 
 
+class FixOverlapsRequest(BaseModel):
+    max_speed: float = 1.3   # a line may be sped up to this; a longer one gets a shorter translation
+    dry_run: bool = False    # True = only report, change nothing
+
+
+_fix_jobs: dict = {}   # job_id -> {status, user_id, project_id, result | error}
+
+
+@api_router.post("/projects/{project_id}/fix-overlaps")
+async def fix_overlaps(project_id: str, req: Optional[FixOverlapsRequest] = None, authorization: str = Header(None)):
+    """One-click repair for lines that talk over the next line (old projects where a
+    clone voice stretched its line into the next speaker's). For every spoken line:
+      • fits already      → only pull back an end that reached into the next line
+      • a bit too long    → raise its speed (≤ max_speed, rounded to the 0.1 menu
+                            steps); a saved clip is sped up in place, no new voice needed
+      • far too long      → AI writes a shorter translation that fits its time, the
+                            clip is cleared so the next Generate Audio voices it again
+    Lines with the user's own uploaded/recorded audio are never touched.
+    dry_run=true answers right away; a real fix runs in the background (the AI step
+    can take longer than the 60 s proxy limit) — poll GET /api/fix-overlaps-job/{job_id}."""
+    if req is None:
+        req = FixOverlapsRequest()
+    user = await get_current_user(authorization)
+    project = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not project.get("segments"):
+        raise HTTPException(status_code=400, detail="No segments to check")
+    if req.dry_run:
+        return await _fix_overlaps_core(project_id, project, req)
+    now = time.time()
+    for jid in [j for j, v in _fix_jobs.items() if now - v.get("started_at", now) > 3600]:
+        _fix_jobs.pop(jid, None)
+    job_id = uuid.uuid4().hex
+    _fix_jobs[job_id] = {"status": "in_progress", "user_id": user.user_id, "project_id": project_id, "started_at": now}
+
+    async def _run():
+        try:
+            fresh = strip_oid(await db.projects.find_one({"project_id": project_id, "user_id": user.user_id}))
+            result = await _fix_overlaps_core(project_id, fresh, req)
+            _fix_jobs[job_id].update({"status": "done", "result": result})
+        except Exception as e:
+            logger.error(f"fix-overlaps job {job_id} failed: {e}")
+            _fix_jobs[job_id].update({"status": "failed", "error": str(e)[:300]})
+
+    asyncio.create_task(_run())
+    return {"status": "processing", "job_id": job_id}
+
+
+@api_router.get("/fix-overlaps-job/{job_id}")
+async def fix_overlaps_job(job_id: str, authorization: str = Header(None)):
+    user = await get_current_user(authorization)
+    job = _fix_jobs.get(job_id)
+    if not job or job.get("user_id") != user.user_id:
+        raise HTTPException(status_code=404, detail="Fix job not found (it may have expired)")
+    if job["status"] == "in_progress":
+        return {"status": "in_progress", "elapsed_s": round(time.time() - job["started_at"], 1)}
+    if job["status"] == "failed":
+        raise HTTPException(status_code=500, detail=f"Fix overlaps failed: {job.get('error')}")
+    return job["result"]
+
+
+async def _fix_overlaps_core(project_id: str, project: dict, req: "FixOverlapsRequest") -> dict:
+    import math
+    from pydub import AudioSegment
+    segments = project.get("segments") or []
+    target_lang = project.get("target_language", "km")
+    cps = chars_per_sec_for(target_lang)
+    max_speed = max(1.0, min(2.0, float(req.max_speed or CLONE_MAX_AUTO_SPEED)))
+
+    order = sorted(range(len(segments)), key=lambda k: float(segments[k].get("start") or 0))
+    report, to_shorten = [], []
+    overlapping = sped_up = ends_fixed = 0
+    changed = False
+    for i in order:
+        s = segments[i]
+        text = (s.get("translated") or "").strip()
+        if s.get("custom_audio") or (not text and not s.get("audio_path")):
+            continue
+        start = float(s.get("start") or 0)
+        end = float(s.get("end") or 0)
+        nxt = next_line_start(segments, s)
+        if nxt is None:
+            continue
+        room = max(0.0, nxt - start - LINE_GAP_S)
+        if room < 0.4:
+            continue  # two lines that start together in the source video — leave them
+        cur = _seg_speed(s)
+        cached_audio, length, measured = None, None, False
+        ap = s.get("audio_path")
+        if ap:
+            full = ap if os.path.isabs(ap) else os.path.join(str(LOCAL_STORAGE_DIR), ap)
+            if os.path.exists(full):
+                try:
+                    cached_audio = await asyncio.to_thread(AudioSegment.from_file, full)
+                    length = len(cached_audio) / 1000.0
+                    measured = True
+                except Exception:
+                    cached_audio = None
+        if length is None:
+            if not text:
+                continue
+            length = len(text) / cps / max(cur, 0.5)   # estimate for a line that has no saved clip
+        was_overlapping = start + length > nxt + 0.02 or end > nxt + 0.05
+        if was_overlapping:
+            overlapping += 1
+        entry = {"index": i, "id": s.get("id"), "speaker": s.get("speaker"), "start": round(start, 2),
+                 "room_s": round(room, 2), "length_s": round(length, 2), "measured": measured, "action": "ok"}
+        if start + length <= nxt + 0.02:   # ends before the next line starts (may use the small breath gap)
+            if end > nxt + 0.01:
+                if not req.dry_run:
+                    s["end"] = round(max(nxt, start + length), 2)   # undo the old stretch (never shorter than the clip)
+                    s.pop("overflow_s", None)
+                    changed = True
+                ends_fixed += 1
+                entry["action"] = "end_fixed"
+        else:
+            need_total = cur * length / room
+            if need_total <= max(max_speed, cur) + 1e-6:
+                total = min(max(cur, max_speed), math.ceil(need_total * 10 - 1e-6) / 10.0)
+                extra = total / cur if cur > 0 else 1.0
+                if not req.dry_run:
+                    if cached_audio is not None:
+                        fitted = await asyncio.to_thread(speed_up_audio, cached_audio, extra)
+                        fname = f"seg_audio_{project_id}_{i}_{uuid.uuid4().hex[:6]}.mp3"
+                        await asyncio.to_thread(lambda: fitted.export(os.path.join(str(LOCAL_STORAGE_DIR), fname), format="mp3"))
+                        s["audio_path"] = fname
+                        new_len = len(fitted) / 1000.0
+                    else:
+                        new_len = length / extra
+                    s["speed"] = round(total, 2)
+                    s["speed_auto"] = True
+                    s["end"] = round(max(min(end, nxt), start + new_len), 2)
+                    s.pop("overflow_s", None)
+                    changed = True
+                sped_up += 1
+                entry.update({"action": "sped_up", "speed": round(total, 2)})
+            else:
+                base_speed = 1.0 if (s.get("speed_auto") or cur <= 1.0) else cur
+                max_chars = max(6, int(room * cps * base_speed))
+                if max_chars < 12:
+                    # Barely any time (the actors talk over each other in the source
+                    # too): a shorter line can't say anything — just go max speed.
+                    total = max(cur, max_speed)
+                    extra = total / cur if cur > 0 else 1.0
+                    if not req.dry_run and extra > 1.005:
+                        if cached_audio is not None:
+                            fitted = await asyncio.to_thread(speed_up_audio, cached_audio, extra)
+                            fname = f"seg_audio_{project_id}_{i}_{uuid.uuid4().hex[:6]}.mp3"
+                            await asyncio.to_thread(lambda: fitted.export(os.path.join(str(LOCAL_STORAGE_DIR), fname), format="mp3"))
+                            s["audio_path"] = fname
+                            new_len = len(fitted) / 1000.0
+                        else:
+                            new_len = length / extra
+                        s["speed"] = round(total, 2)
+                        s["speed_auto"] = True
+                        s["end"] = round(start + new_len, 2)
+                        s["overflow_s"] = round(max(0.0, start + new_len - nxt), 2)
+                        changed = True
+                    entry.update({"action": "tight", "speed": round(total, 2)})
+                    report.append(entry)
+                    continue
+                to_shorten.append((i, s.get("original") or "", text, max_chars))
+                entry.update({"action": "shorten", "max_chars": max_chars})
+        report.append(entry)
+
+    shortened = 0
+    if to_shorten and not req.dry_run:
+        src_name = LANGUAGE_NAMES.get(project.get("detected_language", "zh"), project.get("detected_language", "zh"))
+        tgt_name = LANGUAGE_NAMES.get(target_lang, target_lang)
+        glossary = build_translation_glossary(project.get("actors", [])) if target_lang == "km" else ""
+        new_map = await shorten_lines_to_fit(to_shorten, src_name, tgt_name, glossary=glossary, tag=project_id)
+        by_index = {e["index"]: e for e in report}
+        for (i, _src, cur_text, _mc) in to_shorten:
+            s = segments[i]
+            nxt = next_line_start(segments, s)
+            new = new_map.get(i)
+            if new:
+                if not s.get("translated_long"):
+                    s["translated_long"] = cur_text
+                s["translated"] = new
+                shortened += 1
+                by_index[i]["action"] = "shortened"
+                by_index[i]["new_chars"] = len(new)
+            else:
+                by_index[i]["action"] = "regenerate"   # AI could not shorten — re-voice and fit by speed
+            s["audio_path"] = None                      # voice it again with the new text
+            if s.get("speed_auto"):
+                s["speed"] = 1.0
+                s.pop("speed_auto", None)
+            if nxt is not None and float(s.get("end") or 0) > nxt:
+                s["end"] = round(nxt, 2)                # undo the old stretch over the next line
+            s.pop("overflow_s", None)
+        changed = True
+
+    needs_voice = sum(1 for s in segments
+                      if (s.get("translated") or "").strip() and not s.get("audio_path") and not s.get("custom_audio"))
+    if changed and not req.dry_run:
+        await db.projects.update_one(
+            {"project_id": project_id},
+            {"$set": {"segments": segments, "audio_mix_dirty": True,
+                      "updated_at": datetime.now(timezone.utc).isoformat()}},
+        )
+    logger.info(f"fix-overlaps {project_id}: {overlapping} overlapping, {sped_up} sped up, "
+                f"{shortened}/{len(to_shorten)} shortened, {ends_fixed} ends fixed")
+    return {
+        "status": "ok",
+        "dry_run": bool(req.dry_run),
+        "checked": len(report),
+        "overlapping": overlapping,
+        "sped_up": sped_up,
+        "shortened": shortened,
+        "to_regenerate": len(to_shorten),
+        "ends_fixed": ends_fixed,
+        "tight": sum(1 for e in report if e["action"] == "tight"),
+        "needs_voice": needs_voice,
+        "lines": [e for e in report if e["action"] != "ok"],
+        "segments": segments,
+    }
+
+
 # Generate timestamp-aligned audio
 
 # ── Async regenerate job store ────────────────────────────────────────────
@@ -4765,12 +5233,8 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
             audio_seg = normalize_tts_loudness(audio_seg)
             # Apply user's canvas speed (VoxCPM2 doesn't accept speed natively)
             audio_seg = apply_canvas_speed(audio_seg, seg_speed)
-            # Auto-extend segment to match clone voice duration (no word loss)
-            audio_ms = len(audio_seg)
-            if audio_ms > seg_duration_ms and seg_duration_ms > 0:
-                new_end = seg.get("start", 0) + (audio_ms / 1000.0)
-                segments[segment_idx]["end"] = round(new_end, 2)
-                logger.info(f"VoxCPM2 auto-extend segment {segment_idx} end to {new_end:.2f}s")
+            # The line's end is fitted to the time before the NEXT line further
+            # below (fit_clone_to_next_line) — never stretched over another speaker.
             used_provider = "voxcpm"
         except Exception as e:
             voxcpm_error = str(e)[:200]
@@ -4907,13 +5371,11 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
         # trim to slot to keep timing in sync with the source.
         audio_seg = trim_to_duration(audio_seg, seg_duration_ms)
     elif is_clone_provider and not raw:
-        # Make sure the segment's end reflects the FINAL audio length (it may
-        # have changed after canvas-speed / volume tweaks below would be a
-        # no-op for length, but we recompute defensively).
-        audio_ms = len(audio_seg)
-        if audio_ms > seg_duration_ms and seg_duration_ms > 0:
-            new_end = seg.get("start", 0) + (audio_ms / 1000.0)
-            segments[segment_idx]["end"] = round(new_end, 2)
+        # Clone voices are never cut. Keep the line inside the time before the
+        # NEXT line starts (any speaker): raise this line's speed a little if
+        # needed (max CLONE_MAX_AUTO_SPEED, shown in its speed menu). Only a line
+        # that is far too long can still overlap — "Fix overlaps" shortens those.
+        audio_seg, _fit = fit_clone_to_next_line(audio_seg, segments[segment_idx], segments)
 
     # Apply voice filter/character effect (telephone, robot, teenager, giant, etc.)
     seg_effect = str(seg.get("effect") or "").strip()
@@ -4960,6 +5422,11 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
     update_fields = {f"segments.{segment_idx}.audio_path": audio_filename, "audio_mix_dirty": True, "updated_at": datetime.now(timezone.utc).isoformat()}
     if used_provider in ("voxcpm", "voxcpm_reference_fallback", "voxcpm_source_clip_fallback", "kiri_clone"):
         update_fields[f"segments.{segment_idx}.end"] = segments[segment_idx].get("end", 0)
+        # fit_clone_to_next_line may have raised this line's speed / flagged an overlap
+        if segments[segment_idx].get("speed_auto"):
+            update_fields[f"segments.{segment_idx}.speed"] = segments[segment_idx].get("speed", 1.0)
+            update_fields[f"segments.{segment_idx}.speed_auto"] = True
+        update_fields[f"segments.{segment_idx}.overflow_s"] = segments[segment_idx].get("overflow_s", 0)
     await db.projects.update_one(
         {"project_id": project_id},
         {"$set": update_fields}
@@ -5331,6 +5798,10 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
         # Parallel TTS generation
         import edge_tts
         gemini_quota_exhausted = False
+        # Lines whose clip really came from the clone voice (not a fallback) — these
+        # are saved as the line's audio so "Generate Audio (Smart)" and "Fix overlaps"
+        # reuse them instead of re-voicing every line on the GPU each time.
+        clone_ok_ids = set()
         
         async def generate_single_tts(seg):
             nonlocal gemini_quota_exhausted
@@ -5400,13 +5871,10 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                             audio_seg = normalize_tts_loudness(audio_seg)
                             # Enforce user's canvas speed (Kiri ignores speed param natively)
                             audio_seg = apply_canvas_speed(audio_seg, seg_speed)
-                            # Clone voice keeps natural pace — auto-extend segment
-                            # end (no trim) so the full Khmer sentence is heard.
-                            audio_ms = len(audio_seg)
-                            if audio_ms > seg_duration_ms and seg_duration_ms > 0:
-                                new_end = seg.get("start", 0) + (audio_ms / 1000.0)
-                                seg["end"] = round(new_end, 2)
-                                logger.info(f"Kiri CLONE auto-extend segment {seg.get('id','')} end to {new_end:.2f}s (audio {audio_ms}ms > seg {seg_duration_ms}ms)")
+                            # Clone voice keeps every word — fit it into the time
+                            # before the NEXT line (small speed-up if needed).
+                            audio_seg, _fit = fit_clone_to_next_line(audio_seg, seg, segments)
+                            clone_ok_ids.add(id(seg))
                             return (seg, audio_seg)
                         except Exception as e:
                             logger.warning(f"Kiri CLONE attempt {attempt+1}/2 failed: {str(e)[:150]}")
@@ -5481,12 +5949,10 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     audio_seg = normalize_tts_loudness(audio_seg)
                     # Apply user's canvas speed (VoxCPM2 doesn't accept speed natively)
                     audio_seg = apply_canvas_speed(audio_seg, seg_speed)
-                    # Auto-extend segment duration to match clone voice (no trim, no word loss)
-                    audio_ms = len(audio_seg)
-                    if audio_ms > seg_duration_ms and seg_duration_ms > 0:
-                        new_end = seg.get("start", 0) + (audio_ms / 1000.0)
-                        seg["end"] = round(new_end, 2)
-                        logger.info(f"VoxCPM2 auto-extend segment {seg.get('id','')} end to {new_end:.2f}s (audio {audio_ms}ms > seg {seg_duration_ms}ms)")
+                    # Clone voice keeps every word — fit it into the time before
+                    # the NEXT line (small speed-up if needed), never over it.
+                    audio_seg, _fit = fit_clone_to_next_line(audio_seg, seg, segments)
+                    clone_ok_ids.add(id(seg))
                     return (seg, audio_seg)
                 except Exception as e:
                     voxcpm_error = str(e)[:200]
@@ -5719,6 +6185,17 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                 tts_pairs.extend([r for r in results if r is not None])
                 queue_status[project_id]["progress"] = min(i + TTS_BATCH_SIZE, len(uncached_segments))
                 logger.info(f"TTS batch {i // TTS_BATCH_SIZE + 1}: {len([r for r in results if r])} generated ({queue_status[project_id]['progress']}/{len(uncached_segments)})")
+
+        # Save freshly cloned clips as each line's audio (see clone_ok_ids above)
+        for _seg, _audio in tts_pairs:
+            if id(_seg) not in clone_ok_ids:
+                continue
+            try:
+                _fname = f"seg_audio_{project_id}_{_seg.get('id', 'x')}_{uuid.uuid4().hex[:6]}.mp3"
+                await asyncio.to_thread(lambda a=_audio, f=_fname: a.export(os.path.join(str(LOCAL_STORAGE_DIR), f), format="mp3"))
+                _seg["audio_path"] = _fname
+            except Exception as _e:
+                logger.warning(f"Could not save clip for segment {_seg.get('id')}: {_e}")
 
         # Combine cached + new + custom, sort by segment order
         all_pairs = custom_pairs + cached_pairs + tts_pairs
@@ -7072,8 +7549,8 @@ async def _transcribe_reference_clip(path: str) -> str:
               "language and script (do NOT translate). Output only the transcript text, nothing else.")
     if EMERGENT_LLM_KEY and not GEMINI_API_KEY:
         from emergentintegrations.llm.chat import LlmChat, UserMessage, FileContentWithMimeType
-        chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"vp_ref_{uuid.uuid4().hex[:8]}",
-                       system_message="You are a precise speech transcriber.").with_model("gemini", "gemini-2.5-flash")
+        chat = _ThreadedLlmChat(LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"vp_ref_{uuid.uuid4().hex[:8]}",
+                       system_message="You are a precise speech transcriber.")).with_model("gemini", "gemini-2.5-flash")
         out = await chat.send_message(UserMessage(text=prompt, file_contents=[
             FileContentWithMimeType(file_path=path, mime_type="audio/wav")]))
     else:
