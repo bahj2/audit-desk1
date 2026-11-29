@@ -379,8 +379,10 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
           {/* Search */}
           <div className={`px-5 py-3 border-b ${d ? 'border-zinc-700' : 'border-black/10'}`}>
             <div className="flex items-center justify-between">
-              <p className={`text-[10px] ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
-                VoxCPM2 — Voice cloning + 30 languages
+              <p className={`text-[10px] ${d ? 'text-zinc-500' : 'text-zinc-400'}`} data-testid="voice-picker-model-subtitle">
+                {voxcpmModel === "voxpocket"
+                  ? "VoxPocket — Voice cloning · trained for Khmer"
+                  : "VoxCPM2 — Voice cloning + 30 languages"}
               </p>
               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-sm ${d ? 'bg-teal-900/40 text-teal-400' : 'bg-teal-50 text-teal-700'}`}>
                 Clone Voice
@@ -664,8 +666,8 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
 
           {/* Footer */}
           <div className={`px-5 py-3 border-t flex items-center justify-between ${d ? 'border-zinc-700' : 'border-black/10'}`}>
-            <p className={`text-[10px] ${d ? 'text-zinc-500' : 'text-zinc-400'}`}>
-              VoxCPM2 voice cloning
+            <p className={`text-[10px] ${d ? 'text-zinc-500' : 'text-zinc-400'}`} data-testid="voice-picker-model-footer">
+              {voxcpmModel === "voxpocket" ? "VoxPocket voice cloning" : "VoxCPM2 voice cloning"}
             </p>
             <button onClick={onClose} data-testid="voice-picker-cancel" className={`px-4 py-1.5 text-xs font-semibold rounded-sm transition-colors ${d ? 'bg-zinc-800 text-white hover:bg-zinc-700' : 'bg-zinc-100 text-zinc-950 hover:bg-zinc-200'}`}>
               Cancel

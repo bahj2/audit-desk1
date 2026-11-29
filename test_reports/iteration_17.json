@@ -1,0 +1,31 @@
+{
+  "summary": "Tested the proxy-safe error handler (502/504 -> 503 JSON + X-Original-Status), the VoxPocket Colab-first path through the mock GPU, the sanitized public notebook, and the language-based default clone model in the voice picker. Backend: 8/8 pytest pass. Frontend: all 5 flows pass.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/user/colab-settings", "issue": "Sending colab_gpu_secret '' keeps the saved secret (GET afterwards shows has_secret: true). The URL is cleared, but a user cannot remove a saved secret. This may be intended ('leave blank to keep')."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "VoicePickerModal", "issues": ["When VoxPocket is selected, the header subtitle ('VoxCPM2 — Voice cloning • 30 languages') and the footer ('VoxCPM2 voice cloning') still say VoxCPM2", "'Khmer character presets' also appear in the English project picker (probably intended)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration17_voxpocket_proxy_safe.py", "/app/test_reports/pytest/pytest_iter17.xml"],
+  "action_items": [
+    "Optional: make the picker header and footer text follow the selected model (VoxPocket vs VoxCPM2)",
+    "Optional: let users clear a saved Colab secret (send null or a separate flag)"
+  ],
+  "critical_code_review_comments": [
+    "_proxy_safe_http_exception_handler only covers raised HTTPException. Any path that returns Response(status_code=502/504) directly would still be replaced by Cloudflare's HTML page. Worth a grep for status_code=502/504 returned as plain Response objects.",
+    "server.py is 8446 lines and Editor.jsx is 4192 lines, well past the 700-line guideline"
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration17_voxpocket_proxy_safe.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "None created. Per FRONTEND 4, actor SPEAKER_00 in proj-vp-ui-km is now a VoxPocket clone with the instruction 'A middle-aged man, deep voice'. Re-run seed_voxpocket_test.py to reset it. The colab_gpu_url for translate@test.com was cleared at the end, but the secret 'mock-secret' remains (see the minor issue).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "The mock GPU (127.0.0.1:8799) died once mid-session; it probably got killed when a bash call ended. Restarted it with setsid nohup ... < /dev/null & disown. If gpu-gate shows 'Could not reach URL (ConnectionError)', the mock is down. The HF demo quota is exhausted, so the no-Colab path returns 503 with the 429 quota message inside the detail. The async job's final GET also returns 503 JSON."
+}
