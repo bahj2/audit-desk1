@@ -17,7 +17,7 @@ import tempfile
 import requests
 import pytest
 
-BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://audit-desk-28--4mxeguq1.preview.emergentagent.com").rstrip("/")
+BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://pocket-vox--2r17zmbe.preview.emergentagent.com").rstrip("/")
 API = f"{BASE_URL}/api"
 EMAIL = "newdemo@voxidub.com"
 PASSWORD = "demo123456"

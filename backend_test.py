@@ -10,7 +10,7 @@ import time
 import subprocess
 import os
 
-BASE_URL = "https://audit-desk-28--4mxeguq1.preview.emergentagent.com"
+BASE_URL = "https://pocket-vox--2r17zmbe.preview.emergentagent.com"
 API_BASE = f"{BASE_URL}/api"
 
 # Test credentials

@@ -12,17 +12,35 @@
 #====================================================================================================
 
 user_problem_statement: |
-  VoxiDub.AI — AI video/audio dubbing platform. Current task: "colab can add voxcpm2, voxcpm demo error"
-  — the openbmb/VoxCPM-Demo HF ZeroGPU Space (only voice-clone backend) keeps erroring/quota-limiting.
-  Fix: (1) added a /voxcpm endpoint to the Colab GPU helper notebook (installs `voxcpm` pip pkg, preloads
-  openbmb/VoxCPM2 2B, accepts text+control+optional reference audio+prompt_text+cfg_value, returns 48kHz WAV,
-  auth via X-Voxidub-Secret) in BOTH /app/colab/voxidub_gpu.ipynb and the public sanitized copy
-  /app/frontend/public/voxidub_gpu.ipynb; (2) backend synthesize_voxcpm() now tries the user's Colab GPU
-  /voxcpm FIRST (via _resolve_colab(), multipart POST, 300s timeout, validates RIFF) and falls back to the
-  HF Space demo only if Colab is unreachable/404/non-WAV. Mock GPU server (scripts/mock_gpu_server.py :8799)
-  extended with a /voxcpm route returning a valid silent WAV for testing.
+  VoxiDub.AI — AI video/audio dubbing platform. Current task (2026-11-29): "check this project after want it has VoxPocket"
+  — restored the app after a container reset and verified VoxPocket (free Khmer voice clone, VoxCPM 1.5 fine-tune
+  muyleanging/VoxPocket-TTS-Khmer; Colab /voxpocket first, HF demo Space muyleanging/VoxPocket-TTS-Demo fallback).
+  User choices: (1) remove the owner's real HF token from the PUBLIC notebook download; (2) show the app's real
+  error message instead of the proxy's "Bad gateway" page (Cloudflare replaces 502/504 bodies; 503 passes);
+  (3) NEW clone actors in Khmer projects default to VoxPocket, other languages VoxCPM2 (existing actors keep theirs).
 
 backend:
+  - task: "Proxy-safe errors (502/504 -> 503) + VoxPocket default for Khmer + model-aware clone error text"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          (a) Global @app.exception_handler(StarletteHTTPException) right after `app = FastAPI()`: 502/504 ->
+          JSON 503 {"detail": ...} + header X-Original-Status; all other codes use FastAPI's default handler.
+          Verified through preview: before = Cloudflare HTML page, after = 503 JSON with the real message, also
+          for GET /api/regenerate-job/{id} failures. (b) default_voxcpm_model_for(lang): km* -> "voxpocket", else
+          "voxcpm2"; auto-process step 3 stamps actor.voxcpm_model when converting actors to clone. (c) the
+          "no fallback" clone errors now name VoxPocket or VoxCPM2 by the actor's model.
+          Manually verified: /api/voxcpm-preview model=voxpocket 200 (HF demo /design, 44.1k WAV), clone preview
+          200 (reference transcribed by Gemini, HF /clone), Colab-first path via mock (fields text/style/
+          prompt_text/cfg_value/steps/reference + secret). Anonymous HF ZeroGPU quota runs out after ~2 calls.
+
   - task: "Client-owned Gemini key (desktop mode) — make_llm_chat factory + DirectGeminiChat, all 11 LlmChat call sites refactored"
     implemented: true
     working: true
@@ -1030,6 +1048,22 @@ backend:
           Endpoint is production-ready.
 
 frontend:
+  - task: "Voice picker starts on VoxPocket for Khmer projects (VoxCPM2 for other languages; existing clones keep their model)"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/src/components/Editor.jsx, /app/frontend/src/components/VoicePickerModal.jsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          Editor: defaultVoxModel (km* -> voxpocket else voxcpm2) + pickerStartVoxModel() passed as
+          VoicePickerModal prop defaultVoxModel; picker resets its VoxCPM2/VoxPocket toggle on open. handleVoiceSelect
+          fallbacks and generateWithMyClone ("assign my clone to all") stamp voxcpm_model for NEW clone actors only.
+          Public notebook /voxidub_gpu.ipynb no longer contains a HuggingFace token.
+
   - task: "Auto-Sync Timing button in editor"
     implemented: true
     working: "NA"
@@ -1057,7 +1091,8 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Lightweight boot — gate SpeechBrain/PyTorch startup preload (fix probable production OOM that breaks auth)"
+    - "Proxy-safe errors (502/504 -> 503) + VoxPocket default for Khmer + model-aware clone error text"
+    - "Voice picker starts on VoxPocket for Khmer projects (VoxCPM2 for other languages; existing clones keep their model)"
   stuck_tasks: []
   test_all: false
   test_priority: "current_focus"

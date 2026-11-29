@@ -31,12 +31,39 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         # Consume the request body (multipart uploads) so the client doesn't choke.
+        raw = b""
         try:
             length = int(self.headers.get("Content-Length") or 0)
             if length:
-                self.rfile.read(length)
+                raw = self.rfile.read(length)
         except Exception:
             pass
+        if self.path.startswith("/voxpocket"):
+            # Record what the backend sent (form field names + whether a reference clip came)
+            # so tests can check the Colab-first VoxPocket path, then return a valid WAV.
+            try:
+                import re
+                names = sorted(set(re.findall(rb'name="([^"]+)"', raw)))
+                with open("/tmp/mock_last_voxpocket.json", "w") as fh:
+                    json.dump({"fields": [n.decode() for n in names],
+                               "has_reference": b'name="reference"' in raw,
+                               "secret": self.headers.get("X-Voxidub-Secret") or ""}, fh)
+            except Exception:
+                pass
+            import struct
+            sr, n = 44100, 44100
+            data = b"\x00\x00" * n
+            hdr = (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " +
+                   struct.pack("<IHHIIHH", 16, 1, 1, sr, sr * 2, 2, 16) +
+                   b"data" + struct.pack("<I", len(data)))
+            body = hdr + data
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Voxidub-Seconds", "0.1")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/voxcpm"):
             # Return a valid ~1s silent 16-bit mono WAV (RIFF) like the real VoxCPM2 endpoint.
             import struct

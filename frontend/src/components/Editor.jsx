@@ -70,6 +70,9 @@ const Editor = () => {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState("");
   const [targetLanguage, setTargetLanguage] = useState("km");
+  // Clone model for NEW clone voices: VoxPocket for Khmer, VoxCPM2 for other languages.
+  // Actors that already have a model keep it.
+  const defaultVoxModel = String(targetLanguage || "").toLowerCase().startsWith("km") ? "voxpocket" : "voxcpm2";
   const [ytUrl, setYtUrl] = useState("");
   const [ytLoading, setYtLoading] = useState(null);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
@@ -464,6 +467,8 @@ const Editor = () => {
         voxcpm_reference_audio: refAudio,
         voxcpm_instruction: refInstruction,
         voxcpm_cfg: 2.0,
+        // Keep an existing clone actor's model; new clone actors get the language default
+        voxcpm_model: actor.voxcpm_model || (actor.tts_provider === "voxcpm" ? "voxcpm2" : defaultVoxModel),
         kiri_clone_id: null,
         kiri_clone_jwt: null,
         kiri_voice: null,
@@ -1301,6 +1306,19 @@ const Editor = () => {
   };
 
 
+  // Which clone model the voice picker starts on for the actor / line being edited:
+  // an existing clone keeps its model, a new clone voice gets the language default.
+  const pickerStartVoxModel = () => {
+    if (voicePickerScope === "segment" && voicePickerSegmentIdx != null) {
+      const ov = segments[voicePickerSegmentIdx]?.voice_override;
+      if (ov?.provider === "voxcpm") return ov.voxcpm_model || "voxcpm2";
+      return defaultVoxModel;
+    }
+    const a = actors.find(x => x.id === voicePickerActorId);
+    if (a?.tts_provider === "voxcpm") return a.voxcpm_model || "voxcpm2";
+    return defaultVoxModel;
+  };
+
   // Switch an actor's clone model (VoxCPM2 <-> VoxPocket Khmer) without re-picking the voice.
   const setActorVoxModel = async (actorId, model) => {
     const cur = actors.find(a => a.id === actorId);
@@ -1341,7 +1359,7 @@ const Editor = () => {
         override.voxcpm_instruction = voiceData.voxcpm_instruction || "";
         override.voxcpm_cfg = voiceData.voxcpm_cfg || 2.0;
         override.voxcpm_reference_audio = voiceData.voxcpm_reference_audio || null;
-        override.voxcpm_model = voiceData.voxcpm_model || "voxcpm2";
+        override.voxcpm_model = voiceData.voxcpm_model || defaultVoxModel;
         override.display = voiceData.voiceName;
       }
       const updated = segments.map((s, i) => i === idx ? { ...s, voice_override: override, audio_path: null } : s);
@@ -1375,7 +1393,7 @@ const Editor = () => {
       updated = actors.map(a => a.id === actorId ? { ...a, ...patch } : a);
       toastMsg = `${voiceData.kiri_clone_id ? "Kiri Clone" : "Kiri Voice"}: ${voiceData.voiceName}`;
     } else if (voiceData.provider === "voxcpm") {
-      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "voxcpm", voxcpm_instruction: voiceData.voxcpm_instruction || "", voxcpm_cfg: voiceData.voxcpm_cfg || 2.0, voxcpm_reference_audio: voiceData.voxcpm_reference_audio || null, voxcpm_voice_name: voiceData.voiceName || null, voxcpm_model: voiceData.voxcpm_model || "voxcpm2", kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
+      updated = actors.map(a => a.id === actorId ? { ...a, tts_provider: "voxcpm", voxcpm_instruction: voiceData.voxcpm_instruction || "", voxcpm_cfg: voiceData.voxcpm_cfg || 2.0, voxcpm_reference_audio: voiceData.voxcpm_reference_audio || null, voxcpm_voice_name: voiceData.voiceName || null, voxcpm_model: voiceData.voxcpm_model || defaultVoxModel, kiri_voice: null, kiri_clone_id: null, kiri_clone_jwt: null, gemini_voice: null, gcloud_voice: null, gcloud_language: null } : a);
       toastMsg = `${voiceData.voxcpm_model === "voxpocket" ? "VoxPocket" : "VoxCPM2"}: ${voiceData.voiceName}`;
     }
     if (!updated) return;
@@ -3510,6 +3528,7 @@ const Editor = () => {
         actorGender={actors.find(a => a.id === voicePickerActorId)?.gender || "female"}
         actorName={voicePickerActorId}
         targetLanguage={targetLanguage}
+        defaultVoxModel={pickerStartVoxModel()}
         isDark={d}
         token={token}
       />

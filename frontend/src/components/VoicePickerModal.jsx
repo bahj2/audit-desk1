@@ -31,7 +31,7 @@ const LANG_NAMES = {
   jv: "Javanese", su: "Sundanese", fil: "Filipino", wuu: "Wu Chinese", yue: "Cantonese",
 };
 
-const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, targetLanguage, isDark, token }) => {
+const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, targetLanguage, defaultVoxModel = "voxcpm2", isDark, token }) => {
   const d = isDark;
   const [allVoices, setAllVoices] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -59,7 +59,12 @@ const VoicePickerModal = ({ open, onClose, onSelect, actorGender, actorName, tar
   const [voxcpmInstruction, setVoxcpmInstruction] = useState("");
   const [voxcpmRefFile, setVoxcpmRefFile] = useState(null);
   // Which clone model to use: "voxcpm2" (30 languages) or "voxpocket" (trained for Khmer)
-  const [voxcpmModel, setVoxcpmModel] = useState("voxcpm2");
+  const [voxcpmModel, setVoxcpmModel] = useState(defaultVoxModel === "voxpocket" ? "voxpocket" : "voxcpm2");
+  // Each time the picker opens, start on the model for this actor / language
+  // (VoxPocket for Khmer, VoxCPM2 for other languages, or the actor's saved model).
+  useEffect(() => {
+    if (open) setVoxcpmModel(defaultVoxModel === "voxpocket" ? "voxpocket" : "voxcpm2");
+  }, [open, defaultVoxModel]);
   const [voxcpmUploading, setVoxcpmUploading] = useState(false);
   const voxcpmFileRef = useRef(null);
   // KiriTTS OAuth session (for voice clones). Stored in localStorage.

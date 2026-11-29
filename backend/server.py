@@ -2148,6 +2148,24 @@ app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
 
+# The hosting proxy (Cloudflare) swaps any 502 / 504 response for its own HTML
+# "Bad gateway" page, so the user never sees our message (e.g. "VoxPocket is
+# busy, reopen your Colab…"). 503 passes through untouched, so send that instead
+# and keep the original code in a header. The frontend treats 502/503/504 alike.
+from starlette.exceptions import HTTPException as _StarletteHTTPException
+from starlette.responses import JSONResponse as _JSONResponse
+from fastapi.exception_handlers import http_exception_handler as _default_http_exception_handler
+
+
+@app.exception_handler(_StarletteHTTPException)
+async def _proxy_safe_http_exception_handler(request: Request, exc: _StarletteHTTPException):
+    if exc.status_code in (502, 504):
+        headers = dict(getattr(exc, "headers", None) or {})
+        headers["X-Original-Status"] = str(exc.status_code)
+        return _JSONResponse({"detail": exc.detail}, status_code=503, headers=headers)
+    return await _default_http_exception_handler(request, exc)
+
+
 @app.get("/health")
 async def health_check():
     """Health check endpoint for deployment."""
@@ -4817,7 +4835,7 @@ async def regenerate_segment_audio(project_id: str, segment_idx: int, speed: int
                     raise HTTPException(
                         status_code=502,
                         detail=(
-                            f"VoxCPM2 voice cloning failed and no fallback was available. "
+                            f"{'VoxPocket' if normalize_voxcpm_model(actor.get('voxcpm_model')) == 'voxpocket' else 'VoxCPM2'} voice cloning failed and no fallback was available. "
                             f"Upload a reference audio for this actor (actor settings → VoxCPM clone → Upload reference) "
                             f"or wait for the daily HuggingFace ZeroGPU quota to reset. "
                             f"VoxCPM error: {voxcpm_error} | Source-clip fallback error: {str(src_err)[:120]}"
@@ -5529,7 +5547,7 @@ async def _generate_audio_sync(project_id, project, segments, speed, user, bg_vo
                     raise HTTPException(
                         status_code=502,
                         detail=(
-                            f"VoxCPM2 voice cloning failed for actor '{speaker}' and no fallback was available. "
+                            f"{'VoxPocket' if normalize_voxcpm_model(ov_voxcpm_model or actor_obj.get('voxcpm_model')) == 'voxpocket' else 'VoxCPM2'} voice cloning failed for actor '{speaker}' and no fallback was available. "
                             f"Upload a reference audio for this actor or wait for the HuggingFace ZeroGPU quota to reset. {voxcpm_error}"
                         ),
                     )
@@ -6994,6 +7012,12 @@ def normalize_voxcpm_model(value) -> str:
     return v if v in VOXCPM_MODELS else "voxcpm2"
 
 
+def default_voxcpm_model_for(target_language) -> str:
+    """Clone model for NEW actors: VoxPocket for Khmer (reads Khmer more clearly),
+    VoxCPM2 for every other language. Actors that already have a model keep it."""
+    return "voxpocket" if str(target_language or "").strip().lower().startswith("km") else "voxcpm2"
+
+
 def build_voxpocket_style(actor: dict, seg: dict) -> str:
     """Short '(style)' tag for a CLONED VoxPocket voice: per-line style > actor mood >
     the user's own typed instruction. Never the generic default description (that
@@ -7683,6 +7707,10 @@ async def auto_process(project_id: str, speed: int = Query(2), target_language: 
                         if actor.get("tts_provider") and actor.get("voxcpm_reference_audio"):
                             continue
                         actor["tts_provider"] = "voxcpm"
+                        # New clone actors: VoxPocket for Khmer, VoxCPM2 otherwise
+                        if not actor.get("voxcpm_model"):
+                            actor["voxcpm_model"] = default_voxcpm_model_for(
+                                project.get("target_language") or target_language)
                         # Build a default style instruction based on gender so the
                         # voice still sounds reasonable if the auto-extracted clip
                         # is too noisy to clone from.
@@ -8186,6 +8214,7 @@ async def generate_license(authorization: str = Header(None)):
     expiry = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
     await db.licenses.insert_one({"key": key, "plan": "pro", "expiry": expiry, "machine_id": None, "created_at": datetime.now(timezone.utc).isoformat()})
     return {"key": key, "expiry": expiry}
+
 
 app.include_router(api_router)
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])

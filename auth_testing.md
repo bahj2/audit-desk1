@@ -50,7 +50,7 @@ await page.context().addCookies([{
     secure: true,
     sameSite: "None"
 }]);
-await page.goto("https://audit-desk-28--4mxeguq1.preview.emergentagent.com/dashboard");
+await page.goto("https://pocket-vox--2r17zmbe.preview.emergentagent.com/dashboard");
 ```
 
 ## Checklist

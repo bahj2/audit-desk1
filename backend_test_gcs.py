@@ -10,7 +10,7 @@ import os
 import subprocess
 
 # Configuration
-BASE_URL = "https://audit-desk-28--4mxeguq1.preview.emergentagent.com/api"
+BASE_URL = "https://pocket-vox--2r17zmbe.preview.emergentagent.com/api"
 TOKEN_LIVE_GPU = "test_session_gpugate_liveGPU"
 PROJECT_ID = "proj-gpugate-live"
 TEST_FILE = "/tmp/clip3s.mp4"
